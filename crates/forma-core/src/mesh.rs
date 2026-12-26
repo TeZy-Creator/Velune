@@ -1,7 +1,9 @@
 //! Polygon mesh: n-gon faces over shared vertices. Adjacency is derived on demand.
 use anyhow::{Result, bail};
 use glam::{DAffine3, DVec2, DVec3};
+use rayon::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
+use smallvec::SmallVec;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -13,10 +15,13 @@ pub struct Attr {
     pub material: Option<String>,
 }
 
+/// Triangles and quads live inside the face itself: no allocation, no detour through memory.
+pub type Ring = SmallVec<[u32; 4]>;
+
 #[derive(Clone, Debug)]
 pub struct Face {
     /// Counter-clockwise seen from outside, at least 3 distinct vertices, no holes.
-    pub v: Vec<u32>,
+    pub v: Ring,
     pub attr: Arc<Attr>,
 }
 
@@ -24,6 +29,8 @@ pub struct Face {
 pub struct Mesh {
     pub pos: Vec<DVec3>,
     pub faces: Vec<Face>,
+    /// Known to be a closed surface that does not pass through itself, so nobody has to prove it again.
+    pub clean: bool,
 }
 
 pub type Edge = (u32, u32);
@@ -59,8 +66,8 @@ impl Mesh {
         (self.pos.len() - 1) as u32
     }
 
-    pub fn face(&mut self, v: impl Into<Vec<u32>>, attr: &Arc<Attr>) {
-        self.faces.push(Face { v: v.into(), attr: attr.clone() });
+    pub fn face(&mut self, v: impl AsRef<[u32]>, attr: &Arc<Attr>) {
+        self.faces.push(Face { v: Ring::from_slice(v.as_ref()), attr: attr.clone() });
     }
 
     pub fn tag_attr(tag: String) -> Arc<Attr> {
@@ -85,15 +92,13 @@ impl Mesh {
         f.v.iter().map(|&i| self.pos[i as usize]).sum::<DVec3>() / f.v.len() as f64
     }
 
-    /// Undirected edge -> indices of the faces using it. Two faces means manifold.
-    pub fn edges(&self) -> HashMap<Edge, Vec<u32>> {
-        let mut m: HashMap<Edge, Vec<u32>> = HashMap::with_capacity_and_hasher(self.faces.len() * 2, Default::default());
-        for (i, f) in self.faces.iter().enumerate() {
-            for (a, b) in ring(&f.v) {
-                m.entry(edge(a, b)).or_default().push(i as u32);
-            }
-        }
-        m
+    pub fn edges(&self) -> Edges {
+        Edges::new(self.pos.len(), self.faces.iter().map(|f| &f.v[..]))
+    }
+
+    /// Faces around each vertex.
+    pub fn around(&self) -> Lists {
+        Lists::new(self.pos.len(), self.faces.iter().enumerate().flat_map(|(i, f)| f.v.iter().map(move |&v| (v, i as u32))))
     }
 
     /// Area-weighted vertex normals.
@@ -131,19 +136,23 @@ impl Mesh {
 
     /// Triangles with the index of the face they came from.
     pub fn triangles(&self) -> Vec<([u32; 3], u32)> {
-        let mut out = Vec::with_capacity(self.faces.len() * 2);
-        for (i, f) in self.faces.iter().enumerate() {
-            for t in self.triangulate(f) {
-                out.push((t, i as u32));
+        let part = |first: usize, faces: &[Face]| {
+            let mut out = Vec::with_capacity(faces.len() * 2);
+            for (i, f) in faces.iter().enumerate() {
+                out.extend(self.triangulate(f).into_iter().map(|t| (t, (first + i) as u32)));
             }
+            out
+        };
+        if self.faces.len() < 2 * CHUNK {
+            return part(0, &self.faces);
         }
-        out
+        self.faces.par_chunks(CHUNK).enumerate().map(|(i, c)| part(i * CHUNK, c)).collect::<Vec<_>>().concat()
     }
 
-    pub fn triangulate(&self, f: &Face) -> Vec<[u32; 3]> {
+    pub fn triangulate(&self, f: &Face) -> SmallVec<[[u32; 3]; 2]> {
         let v = &f.v;
         if v.len() == 3 {
-            return vec![[v[0], v[1], v[2]]];
+            return smallvec::smallvec![[v[0], v[1], v[2]]];
         }
         let n = self.normal(f);
         let convex = (0..v.len()).all(|i| {
@@ -154,9 +163,9 @@ impl Mesh {
             // Shorter diagonal gives better-shaped triangles.
             let p = |k: usize| self.pos[v[k] as usize];
             return if p(0).distance_squared(p(2)) <= p(1).distance_squared(p(3)) {
-                vec![[v[0], v[1], v[2]], [v[0], v[2], v[3]]]
+                smallvec::smallvec![[v[0], v[1], v[2]], [v[0], v[2], v[3]]]
             } else {
-                vec![[v[1], v[2], v[3]], [v[1], v[3], v[0]]]
+                smallvec::smallvec![[v[1], v[2], v[3]], [v[1], v[3], v[0]]]
             };
         }
         let (x, y) = plane_axes(n);
@@ -250,15 +259,7 @@ impl Mesh {
 
     /// Every edge shared by exactly two faces that traverse it in opposite directions.
     pub fn is_closed(&self) -> bool {
-        let mut n: HashMap<Edge, (i32, i32)> = HashMap::default();
-        for f in &self.faces {
-            for (a, b) in ring(&f.v) {
-                let e = n.entry(edge(a, b)).or_default();
-                e.0 += 1;
-                e.1 += if a < b { 1 } else { -1 };
-            }
-        }
-        !self.faces.is_empty() && n.values().all(|&c| c == (2, 0))
+        !self.faces.is_empty() && self.edges().iter().all(|(_, u)| matches!(u, [a, b] if a.forward() != b.forward()))
     }
 
     /// Guards every boundary where outside data becomes a mesh.
@@ -275,6 +276,136 @@ impl Mesh {
             }
         }
         Ok(())
+    }
+}
+
+/// Work on this many faces or vertices is worth a thread of its own.
+pub const CHUNK: usize = 8192;
+
+/// One face using an edge.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Use(u32);
+
+impl Use {
+    pub fn face(self) -> usize {
+        (self.0 >> 1) as usize
+    }
+    /// Whether the face runs from the smaller vertex to the larger.
+    pub fn forward(self) -> bool {
+        self.0 & 1 == 1
+    }
+}
+
+/// Undirected edges, sorted, with the faces using them. Two faces means manifold.
+/// Edges are gathered by their smaller vertex, which has few of them: linear time without hashing.
+pub struct Edges {
+    /// First edge of each vertex.
+    first: Vec<u32>,
+    pub list: Vec<Edge>,
+    /// First use of each edge.
+    from: Vec<u32>,
+    uses: Vec<Use>,
+}
+
+impl Edges {
+    pub fn new<'a>(verts: usize, rings: impl Iterator<Item = &'a [u32]> + Clone) -> Edges {
+        let mut slot = vec![0u32; verts + 1];
+        for r in rings.clone() {
+            for (a, b) in ring(r) {
+                slot[a.min(b) as usize + 1] += 1;
+            }
+        }
+        for i in 0..verts {
+            slot[i + 1] += slot[i];
+        }
+        let total = slot[verts] as usize;
+        let mut half = vec![(0u32, Use(0)); total];
+        let mut next = slot.clone();
+        for (f, r) in rings.enumerate() {
+            for (a, b) in ring(r) {
+                let at = &mut next[a.min(b) as usize];
+                half[*at as usize] = (a.max(b), Use((f as u32) << 1 | (a < b) as u32));
+                *at += 1;
+            }
+        }
+        let mut e = Edges {
+            first: Vec::with_capacity(verts + 1),
+            list: Vec::with_capacity(total / 2 + 1),
+            from: Vec::with_capacity(total / 2 + 2),
+            uses: Vec::with_capacity(total),
+        };
+        for v in 0..verts {
+            e.first.push(e.list.len() as u32);
+            let own = &mut half[slot[v] as usize..slot[v + 1] as usize];
+            own.sort_by_key(|h| h.0);
+            for (i, &(to, u)) in own.iter().enumerate() {
+                if i == 0 || own[i - 1].0 != to {
+                    e.list.push((v as u32, to));
+                    e.from.push(e.uses.len() as u32);
+                }
+                e.uses.push(u);
+            }
+        }
+        e.first.push(e.list.len() as u32);
+        e.from.push(e.uses.len() as u32);
+        e
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Position of an edge in the list.
+    pub fn index(&self, (a, b): Edge) -> Option<usize> {
+        let (a, b) = edge(a, b);
+        let from = self.first[a as usize] as usize;
+        let own = &self.list[from..self.first[a as usize + 1] as usize];
+        own.binary_search_by_key(&b, |e| e.1).ok().map(|i| from + i)
+    }
+
+    pub fn users(&self, i: usize) -> &[Use] {
+        &self.uses[self.from[i] as usize..self.from[i + 1] as usize]
+    }
+
+    /// Faces using an edge; none if it does not exist.
+    pub fn of(&self, e: Edge) -> &[Use] {
+        self.index(e).map_or(&[], |i| self.users(i))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (Edge, &[Use])> + Clone + '_ {
+        self.list.iter().enumerate().map(|(i, e)| (*e, self.users(i)))
+    }
+}
+
+/// Lists of numbers, one after the other in memory: `of(i)` is the list of `i`.
+pub struct Lists {
+    start: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl Lists {
+    /// Collects (list, item) pairs, keeping their order inside each list.
+    pub fn new(count: usize, pairs: impl Iterator<Item = (u32, u32)> + Clone) -> Lists {
+        let mut start = vec![0u32; count + 1];
+        pairs.clone().for_each(|(l, _)| start[l as usize + 1] += 1);
+        for i in 0..count {
+            start[i + 1] += start[i];
+        }
+        let mut items = vec![0; start[count] as usize];
+        let mut next = start.clone();
+        for (l, x) in pairs {
+            items[next[l as usize] as usize] = x;
+            next[l as usize] += 1;
+        }
+        Lists { start, items }
+    }
+
+    pub fn of(&self, i: usize) -> &[u32] {
+        &self.items[self.start[i] as usize..self.start[i + 1] as usize]
     }
 }
 

@@ -8,7 +8,8 @@ use crate::mesh::{Attr, Mesh};
 use anyhow::{Context, Result, bail};
 use glam::{DAffine3, DMat4, DVec3, Mat4, Quat, Vec3};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -43,11 +44,11 @@ fn material(name: &str, m: &Material) -> Result<Value> {
 }
 
 /// The built-in textures as ordinary pictures: (colour, normal, roughness), PNG encoded.
-fn pictures(pass: &Pass, m: &Material) -> Result<Vec<(&'static str, Vec<u8>)>> {
+fn pictures(own: Option<Arc<Vec<u8>>>, m: &Material) -> Result<Vec<(&'static str, Vec<u8>)>> {
     let Some(name) = &m.texture else { return Ok(vec![]) };
     let size = image::SIZE;
-    if let Some(id) = name.strip_prefix("image:") {
-        let Some(data) = pass.image(id) else { return Ok(vec![]) };
+    if name.starts_with("image:") {
+        let Some(data) = own else { return Ok(vec![]) };
         return Ok(vec![("color", image::png(size, size, &data)?)]);
     }
     let Some(data) = forma_texture::generate(name) else { return Ok(vec![]) };
@@ -68,11 +69,11 @@ fn pictures(pass: &Pass, m: &Material) -> Result<Vec<(&'static str, Vec<u8>)>> {
         let k = (m.roughness + (px[3] as f64 / 255.0 - 0.5)).clamp(0.05, 1.0);
         rough[4 * i..4 * i + 4].copy_from_slice(&[255, (k * 255.0) as u8, (m.metallic * 255.0) as u8, 255]);
     }
-    let mut out = vec![("color", image::png(size, size, &color)?), ("rough", image::png(size, size, &rough)?)];
+    let mut out = vec![("color", color), ("rough", rough)];
     if m.bump > 0.0 {
-        out.push(("normal", image::png(size, size, &normal)?));
+        out.push(("normal", normal));
     }
-    Ok(out)
+    out.into_par_iter().map(|(k, p)| Ok((k, image::png(size, size, &p)?))).collect()
 }
 
 /// Matrix relative to the parent, if that is exported too.
@@ -83,6 +84,88 @@ fn local(pass: &Pass, id: &str, inside: &dyn Fn(&String) -> bool) -> Result<DAff
     }
     let up = o.parent.as_ref().filter(|p| inside(p)).map_or(Ok(DAffine3::IDENTITY), |p| pass.world(p))?;
     Ok(up.inverse() * pass.world(id)?)
+}
+
+/// One mesh to write, and the materials of its slots: (as painted, as seen).
+struct Job {
+    mesh: Arc<Mesh>,
+    skin: Option<crate::rig::Skin>,
+    looks: Vec<(Option<String>, Option<String>)>,
+    stretch: DVec3,
+}
+
+/// The triangles of one material, as bytes.
+struct Part {
+    look: Option<String>,
+    pos: Vec<u8>,
+    nor: Vec<u8>,
+    tex: Vec<u8>,
+    idx: Vec<u8>,
+    hold: [Vec<u8>; 2],
+    lo: Vec3,
+    hi: Vec3,
+}
+
+impl Job {
+    fn parts(&self, doc: &crate::doc::Document) -> Vec<Part> {
+        const NONE: u32 = u32::MAX;
+        let mesh = &self.mesh;
+        let normals = inspect::corner_normals(mesh, 35.0);
+        let tris = mesh.triangles();
+        let mut out = vec![];
+        for (slot, name) in &self.looks {
+            let look = name.as_ref().and_then(|k| doc.materials.get(k)).filter(|m| m.texture.is_some());
+            // The corners made for each vertex, as a chain: (normal, side, next).
+            let mut head = vec![NONE; mesh.pos.len()];
+            let mut made: Vec<([u32; 3], u8, u32)> = vec![];
+            let mut p = Part {
+                look: name.clone(), pos: vec![], nor: vec![], tex: vec![], idx: vec![], hold: Default::default(), lo: Vec3::INFINITY, hi: Vec3::NEG_INFINITY,
+            };
+            for (t, fi) in &tris {
+                let f = &mesh.faces[*fi as usize];
+                if self.looks.len() > 1 && f.attr.material != *slot {
+                    continue;
+                }
+                // Same projection as the viewport: along the main axis of the face, in metres.
+                let side = if look.is_none() { 0 } else {
+                    let a = mesh.normal(f).abs();
+                    if a.z >= a.x && a.z >= a.y { 0 } else if a.y >= a.x { 1 } else { 2 }
+                };
+                for &v in t {
+                    let n = normals.of(*fi as usize)[f.v.iter().position(|x| *x == v).unwrap()].as_vec3();
+                    let bits = n.to_array().map(f32::to_bits);
+                    let mut i = head[v as usize];
+                    while i != NONE && (made[i as usize].0 != bits || made[i as usize].1 != side) {
+                        i = made[i as usize].2;
+                    }
+                    if i == NONE {
+                        i = made.len() as u32;
+                        made.push((bits, side, std::mem::replace(&mut head[v as usize], i)));
+                        let at = mesh.pos[v as usize].as_vec3();
+                        (p.lo, p.hi) = (p.lo.min(at), p.hi.max(at));
+                        p.pos.extend(bytemuck::cast::<_, [u8; 12]>(at.to_array()));
+                        p.nor.extend(bytemuck::cast::<_, [u8; 12]>(n.to_array()));
+                        if let Some(s) = &self.skin {
+                            // Unused places must name bone 0.
+                            let [bone, share] = s[v as usize];
+                            p.hold[0].extend([0, 1, 2, 3].map(|k| if share[k] > 0 { bone[k] } else { 0 }));
+                            p.hold[1].extend(share);
+                        }
+                        if let Some(m) = look {
+                            let q = mesh.pos[v as usize] * self.stretch / m.texture_scale;
+                            let uv = [[q.x, q.y], [q.x, q.z], [q.y, q.z]][side as usize].map(|x| x as f32);
+                            p.tex.extend(bytemuck::cast::<_, [u8; 8]>(uv));
+                        }
+                    }
+                    p.idx.extend(i.to_le_bytes());
+                }
+            }
+            if !p.idx.is_empty() {
+                out.push(p);
+            }
+        }
+        out
+    }
 }
 
 /// Samples that a straight line between their neighbours does not give anyway.
@@ -117,9 +200,12 @@ pub fn export(pass: &Pass, ids: &[&String], whole: bool) -> Result<(Vec<u8>, Vec
         .collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
     let mut views: Vec<Value> = vec![];
     let mut images = vec![];
-    for (k, m) in doc.materials.iter().filter(|(k, _)| used.contains(*k)) {
+    let shown: Vec<_> = doc.materials.iter().filter(|(k, _)| used.contains(*k))
+        .map(|(k, m)| (k, m, m.texture.as_ref().and_then(|t| pass.image(t.strip_prefix("image:")?)))).collect();
+    let made: Vec<_> = shown.par_iter().map(|(_, m, own)| pictures(own.clone(), m)).collect::<Result<_>>()?;
+    for ((k, m, _), made) in shown.into_iter().zip(made) {
         let mut v = material(k, m)?;
-        for (kind, png) in pictures(pass, m)? {
+        for (kind, png) in made {
             let slot = json!({"index": images.len()});
             let pbr = &mut v["pbrMetallicRoughness"];
             match kind {
@@ -146,10 +232,10 @@ pub fn export(pass: &Pass, ids: &[&String], whole: bool) -> Result<(Vec<u8>, Vec
         materials.push(v);
     }
     // Everything exported plus the groups above it.
+    let chosen: HashSet<&String> = ids.iter().copied().collect();
     let mut keep: Vec<&String> = vec![];
     for (id, o) in &doc.objects {
-        let below = || ids.iter().any(|i| ancestors(pass, i).contains(&id));
-        if ids.contains(&id) || below() || (whole && doc.shown(id) && matches!(o.kind, Kind::Light(_) | Kind::Camera(_))) {
+        if chosen.contains(id) || (whole && doc.shown(id) && matches!(o.kind, Kind::Light(_) | Kind::Camera(_))) {
             keep.push(id);
         }
     }
@@ -175,6 +261,32 @@ pub fn export(pass: &Pass, ids: &[&String], whole: bool) -> Result<(Vec<u8>, Vec
     let mut skins = vec![];
     let mut nodes = vec![json!({"name": "FORMA", "rotation": [-std::f64::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2],
         "children": keep.iter().filter(|k| doc.objects[**k].parent.as_ref().is_none_or(|p| !index.contains_key(p))).map(|k| index[k]).collect::<Vec<_>>()})];
+    let mut below: HashMap<&String, Vec<usize>> = HashMap::new();
+    for id in &keep {
+        if let Some(p) = &doc.objects[*id].parent {
+            below.entry(p).or_default().push(index[id]);
+        }
+    }
+    // Objects with the same shape and look share one mesh in the file. All of them are prepared on all cores.
+    let mut jobs: Vec<Job> = vec![];
+    let mut known: HashMap<(u64, Option<&String>, [u64; 3]), usize> = HashMap::new();
+    let mut job_of: HashMap<&String, usize> = HashMap::new();
+    for id in ids {
+        let o = &doc.objects[*id];
+        let (key, mesh) = pass.object(id)?;
+        let (key, skin) = pass.skin(id, key, &mesh)?.map_or((key, None), |(k, s)| (k, Some(s)));
+        let looks: Vec<_> = inspect::slots(&mesh).into_iter().map(|slot| (slot.clone(), slot.or(o.material.clone()))).collect();
+        let textured = looks.iter().any(|l| l.1.as_ref().and_then(|k| doc.materials.get(k)).is_some_and(|m| m.texture.is_some()));
+        // Only textures care how large the object is.
+        let stretch = if textured { pass.world(id)?.to_scale_rotation_translation().0.abs() } else { DVec3::ONE };
+        let n = *known.entry((key, o.material.as_ref(), stretch.to_array().map(f64::to_bits))).or_insert_with(|| {
+            jobs.push(Job { mesh, skin, looks, stretch });
+            jobs.len() - 1
+        });
+        job_of.insert(id, n);
+    }
+    let mut parts: Vec<Option<Vec<Part>>> = jobs.par_iter().map(|j| Some(j.parts(doc))).collect();
+    let mut placed: Vec<Option<usize>> = vec![None; jobs.len()];
     for id in &keep {
         let o = &doc.objects[*id];
         let m = DMat4::from(local(pass, id, &inside)?);
@@ -182,59 +294,14 @@ pub fn export(pass: &Pass, ids: &[&String], whole: bool) -> Result<(Vec<u8>, Vec
         if m != DMat4::IDENTITY {
             node["matrix"] = json!(m.to_cols_array());
         }
-        let children: Vec<_> = keep.iter().filter(|c| doc.objects[**c].parent.as_ref() == Some(id)).map(|c| index[c]).collect();
-        if !children.is_empty() {
+        if let Some(children) = below.get(id) {
             node["children"] = json!(children);
         }
         match &o.kind {
-            Kind::Mesh { .. } if ids.contains(id) => {
-                let (key, mesh) = pass.object(id)?;
-                let skin = pass.skin(id, key, &mesh)?.map(|s| s.1);
-                let normals = inspect::corner_normals(&mesh, 35.0);
+            Kind::Mesh { .. } if chosen.contains(id) => {
+                let job = job_of[id];
                 let mut prims = vec![];
-                let stretch = pass.world(id)?.to_scale_rotation_translation().0.abs();
-                for slot in inspect::slots(&mesh) {
-                    let name = slot.clone().or(o.material.clone());
-                    let look = name.as_ref().and_then(|k| doc.materials.get(k)).filter(|m| m.texture.is_some());
-                    let mut seen: HashMap<(u32, [u32; 3], u8), u32> = HashMap::new();
-                    let (mut pos, mut nor, mut tex, mut idx): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = Default::default();
-                    let mut hold: [Vec<u8>; 2] = Default::default();
-                    let (mut lo, mut hi) = (glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY);
-                    for (t, fi) in mesh.triangles() {
-                        let f = &mesh.faces[fi as usize];
-                        if f.attr.material != slot {
-                            continue;
-                        }
-                        // Same projection as the viewport: along the main axis of the face, in metres.
-                        let a = mesh.normal(f).abs();
-                        let side = if look.is_none() || a.z >= a.x && a.z >= a.y { 0 } else if a.y >= a.x { 1 } else { 2 };
-                        for v in t {
-                            let n = normals[fi as usize][f.v.iter().position(|x| *x == v).unwrap()].as_vec3();
-                            let next = seen.len() as u32;
-                            let i = *seen.entry((v, n.to_array().map(f32::to_bits), side)).or_insert_with(|| {
-                                let p = mesh.pos[v as usize].as_vec3();
-                                (lo, hi) = (lo.min(p), hi.max(p));
-                                p.to_array().iter().for_each(|x| pos.extend(x.to_le_bytes()));
-                                n.to_array().iter().for_each(|x| nor.extend(x.to_le_bytes()));
-                                if let Some(s) = &skin {
-                                    // Unused places must name bone 0.
-                                    let [bone, share] = s[v as usize];
-                                    hold[0].extend([0, 1, 2, 3].map(|k| if share[k] > 0 { bone[k] } else { 0 }));
-                                    hold[1].extend(share);
-                                }
-                                if let Some(m) = look {
-                                    let q = mesh.pos[v as usize] * stretch / m.texture_scale;
-                                    let uv = [[q.x, q.y], [q.x, q.z], [q.y, q.z]][side as usize];
-                                    uv.iter().for_each(|x| tex.extend((*x as f32).to_le_bytes()));
-                                }
-                                next
-                            });
-                            idx.extend(i.to_le_bytes());
-                        }
-                    }
-                    if idx.is_empty() {
-                        continue;
-                    }
+                for Part { look, pos, nor, tex, idx, hold, lo, hi } in parts[job].take().unwrap_or_default() {
                     let (vp, vn, vi) = (push(&mut bin, &pos, 34962), push(&mut bin, &nor, 34962), push(&mut bin, &idx, 34963));
                     let a = accessors.len();
                     accessors.push(json!({"bufferView": vp, "componentType": 5126, "count": pos.len() / 12, "type": "VEC3",
@@ -247,21 +314,24 @@ pub fn export(pass: &Pass, ids: &[&String], whole: bool) -> Result<(Vec<u8>, Vec
                         p["attributes"]["TEXCOORD_0"] = json!(accessors.len());
                         accessors.push(json!({"bufferView": vt, "componentType": 5126, "count": tex.len() / 8, "type": "VEC2"}));
                     }
-                    if skin.is_some() {
+                    if !hold[0].is_empty() {
                         for (k, name) in ["JOINTS_0", "WEIGHTS_0"].iter().enumerate() {
                             let v = push(&mut bin, &hold[k], 34962);
                             p["attributes"][name] = json!(accessors.len());
                             accessors.push(json!({"bufferView": v, "componentType": 5121, "normalized": k == 1, "count": hold[k].len() / 4, "type": "VEC4"}));
                         }
                     }
-                    if let Some(i) = name.and_then(|k| material_index.get(&k).copied()) {
+                    if let Some(i) = look.and_then(|k| material_index.get(&k).copied()) {
                         p["material"] = json!(i);
                     }
                     prims.push(p);
                 }
                 if !prims.is_empty() {
-                    node["mesh"] = json!(meshes.len());
+                    placed[job] = Some(meshes.len());
                     meshes.push(json!({"name": o.name, "primitives": prims}));
+                }
+                if let Some(mesh) = placed[job] {
+                    node["mesh"] = json!(mesh);
                     if !o.rig.is_empty() {
                         let rest = o.rig.iter().flat_map(|b| DMat4::from(crate::rig::matrix(&b.bind).inverse()).as_mat4().to_cols_array());
                         let v = push(&mut bin, &rest.flat_map(f32::to_le_bytes).collect::<Vec<_>>(), 0);

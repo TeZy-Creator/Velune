@@ -91,10 +91,20 @@ impl Viewport {
         if self.renderer.set_image(id, width, height, rgba) { Ok(()) } else { Err(err("image size does not match, or too many images")) }
     }
 
+    #[wasm_bindgen(js_name = setPattern)]
+    pub fn set_pattern(&mut self, name: &str, data: &[u8]) -> bool {
+        self.renderer.set_pattern(name, data)
+    }
+
     #[wasm_bindgen(js_name = setMesh)]
     pub fn set_mesh(&mut self, key: &str, bytes: &[u8]) -> Result<(), JsError> {
-        self.renderer.set_mesh(key, &MeshData::from_bytes(bytes).map_err(err)?);
+        self.renderer.set_mesh(key, MeshData::from_bytes(bytes).map_err(err)?);
         Ok(())
+    }
+
+    /// Positions of vertices of the original mesh, three numbers each; unknown ones are left out.
+    pub fn corners(&self, key: &str, verts: Vec<u32>) -> Vec<f32> {
+        self.renderer.corners(key, &verts)
     }
 
     #[wasm_bindgen(js_name = hasMesh)]

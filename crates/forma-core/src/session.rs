@@ -65,6 +65,8 @@ struct Entry {
     gesture: Option<String>,
     before: Arc<Document>,
     after: Arc<Document>,
+    /// What differs between the two.
+    changed: BTreeSet<String>,
 }
 
 struct Proposal {
@@ -111,6 +113,17 @@ struct ApplyArgs {
     dry_run: bool,
     #[serde(default)]
     gesture: Option<String>,
+}
+
+/// Up to this many objects are described in full, and up to this many are listed at all.
+const FULL: usize = 60;
+const LINES: usize = 400;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SceneArgs {
+    /// Part of an id or name.
+    find: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -180,7 +193,7 @@ impl Session {
     }
 
     pub fn dirty(&self) -> bool {
-        self.doc != self.clean
+        !Arc::ptr_eq(&self.doc, &self.clean) && !self.doc.same(&self.clean)
     }
 
     /// The single entry point for people and agents.
@@ -196,7 +209,7 @@ impl Session {
     fn run(&mut self, actor: &Actor, method: &str, params: Value) -> Result<Value> {
         let human = !actor.is_agent();
         match method {
-            "scene" => self.scene(actor),
+            "scene" => self.scene(actor, args(params)?),
             "inspect" => {
                 let a: InspectArgs = args(params)?;
                 let doc = self.moment(a.time)?;
@@ -429,7 +442,7 @@ impl Session {
             let broken = matches!(o.kind, Kind::Mesh { .. }).then(|| pass.object(id).err()).flatten();
             // A person may still work around an object that was already broken.
             if let Some(e) = broken
-                && (base.objects.get(id) != Some(o) || before.object(id).is_ok())
+                && (base.objects.get(id).is_none_or(|b| !Arc::ptr_eq(b, o) && b != o) || before.object(id).is_ok())
             {
                 return Err(e);
             }
@@ -502,12 +515,18 @@ impl Session {
             commands: a.commands,
             time: now(),
             gesture: a.gesture,
+            changed: base.diff(&after),
             before: base,
             after: after.clone(),
         });
         self.redo.clear();
         self.set(actor, after);
         let mut out = json!({"status": "applied", "transaction": id, "rev": self.rev, "changed": changed});
+        // An agent knows what it just made: a long list of names only costs it time to read.
+        if actor.is_agent() && changed.len() > 40 {
+            out["changed"] = json!(changed.iter().take(12).collect::<Vec<_>>());
+            out["changed_in_all"] = json!(changed.len());
+        }
         if !report.is_null() {
             out["objects"] = report;
         }
@@ -533,15 +552,19 @@ impl Session {
     fn report(&self, doc: &Document, changed: &BTreeSet<String>) -> Result<Value> {
         let pass = self.ev.pass(doc)?;
         let mut out = vec![];
-        for id in changed.iter().filter_map(|k| k.strip_prefix("object:")).filter(|id| doc.objects.contains_key(*id)).take(40) {
-            let mut v = inspect::brief(&pass, id)?;
-            if let Ok((_, m)) = pass.object(id) {
-                let issues = [inspect::mesh_issues(&m), inspect::recipe_issues(&pass, id)].concat();
+        let ids: Vec<&str> = changed.iter().filter_map(|k| k.strip_prefix("object:")).filter(|id| doc.objects.contains_key(*id)).collect();
+        // The first dozen in full; of the others only what is wrong with them.
+        for (i, id) in ids.iter().take(1000).enumerate() {
+            let mut v = if i < 12 { inspect::brief(&pass, id)? } else { json!({"id": id}) };
+            if let Ok(found) = pass.object(id) {
+                let issues = [pass.facts(&found).issues.clone(), inspect::recipe_issues(&pass, id)].concat();
                 if !issues.is_empty() {
                     v["problems"] = json!(issues);
                 }
             }
-            out.push(v);
+            if i < 12 || v.get("problems").is_some() {
+                out.push(v);
+            }
         }
         Ok(json!(out))
     }
@@ -584,18 +607,29 @@ impl Session {
 
     // ---- reading -------------------------------------------------------------------------------
 
-    fn scene(&mut self, actor: &Actor) -> Result<Value> {
+    fn scene(&mut self, actor: &Actor, a: SceneArgs) -> Result<Value> {
         let seen = self.seen.insert(actor.clone(), self.rev).unwrap_or(0);
         let mut news: Vec<_> = self.touched.iter().filter(|(_, (r, by))| *r > seen && by != actor).collect();
         news.sort_by_key(|(k, (r, _))| (*r, *k));
         let news: Vec<_> = news.iter().map(|(k, (_, by))| format!("{k} by {}", who(by))).collect();
         let pass = self.ev.pass(&self.doc)?;
-        let objects = self.doc.objects.keys().map(|id| inspect::brief(&pass, id)).collect::<Result<Vec<_>>>()?;
+        let wanted: Vec<&String> = self.doc.objects.iter()
+            .filter(|(id, o)| a.find.as_ref().is_none_or(|f| id.contains(f.as_str()) || o.name.contains(f.as_str())))
+            .map(|(id, _)| id).collect();
+        // Reading costs an agent more time than anything else here, so long lists get short lines.
+        let short = wanted.len() > FULL;
+        let line = |id: &&String| if short { inspect::line(&pass, id).map(Value::from) } else { inspect::brief(&pass, id) };
+        let objects = wanted.iter().take(LINES).map(line).collect::<Result<Vec<_>>>()?;
         let materials: Map<String, Value> = self.doc.materials.iter().map(|(k, m)| (k.clone(), changes(m))).collect();
         let environment = changes(&self.doc.environment);
         let mut v = json!({"rev": self.rev, "file": self.path, "unsaved": self.dirty(), "policy": self.policy,
                            "params": self.doc.params, "materials": materials, "environment": environment,
                            "objects": objects});
+        if wanted.len() > LINES {
+            v["more"] = json!(format!("{} more objects; pass find with part of an id to see others", wanted.len() - LINES));
+        } else if short {
+            v["note"] = json!("short lines because there are many objects; pass find with part of an id, or use inspect, for all facts");
+        }
         if self.doc.timeline.duration > 0.0 {
             v["timeline"] = inspect::timeline(&self.doc);
         }
@@ -607,7 +641,7 @@ impl Session {
 
     fn history(&self) -> Value {
         let row = |e: &Entry| {
-            json!({"id": e.id, "by": e.actor, "label": e.label, "time": e.time, "changed": e.before.diff(&e.after),
+            json!({"id": e.id, "by": e.actor, "label": e.label, "time": e.time, "changed": e.changed,
                    "commands": e.commands.len()})
         };
         let pending = self.proposals.iter().filter(|p| p.status == "pending");
@@ -714,12 +748,13 @@ impl Session {
                 commands: r.commands.clone(),
                 time: r.time,
                 gesture: None,
+                changed: doc.diff(&after),
                 before: doc,
                 after: after.clone(),
             });
             doc = after;
         }
-        (*doc == file.document).then_some(out)
+        doc.same(&file.document).then_some(out)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
@@ -753,15 +788,15 @@ fn changes<T: Serialize + Default>(v: &T) -> Value {
 }
 
 /// Runs commands on a throw-away copy, only to fill the cache.
-pub fn rehearse((ev, doc, mut commands): (Arc<Evaluator>, Arc<Document>, Vec<Value>)) {
-    let mut doc = (*doc).clone();
+pub fn rehearse((ev, old, mut commands): (Arc<Evaluator>, Arc<Document>, Vec<Value>), actor: &Actor) {
+    let mut doc = (*old).clone();
     for c in &mut commands {
         let run = io::image::load_into(c, &ev).and_then(|_| command::apply(&mut doc, &ev, command::parse(c)?));
         if run.is_err() {
             return; // the real run reports it
         }
     }
-    crate::eval::warm(&ev, &doc);
+    crate::eval::warm(&ev, &doc, Some(&old), actor.is_agent());
 }
 
 fn who(a: &Actor) -> String {

@@ -16,6 +16,7 @@ fn sphere() -> MeshData {
         for i in 0..=around {
             let a = TAU * i as f32 / around as f32;
             let p = Vec3::new(t.sin() * a.cos(), t.sin() * a.sin(), -t.cos());
+            m.source.push(m.vertices.len() as u32);
             m.vertices.push(Vertex::new(p, p));
         }
     }

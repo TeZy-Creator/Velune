@@ -2,13 +2,13 @@
 use crate::doc::{Anchor, Kind};
 use crate::eval::{Pass, nodes};
 use crate::geom;
-use crate::mesh::{Mesh, edge, ring};
+use crate::mesh::{CHUNK, Face, Mesh, Use};
 use crate::select::Select;
 use anyhow::Result;
 use glam::{DAffine3, DVec3};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Above this many triangles the exact, slower checks are skipped (and reported as skipped).
 const EXACT_LIMIT: usize = 60_000;
@@ -80,6 +80,36 @@ fn recipe(pass: &Pass, id: &str) -> Result<String> {
     Ok(walk(all, out, 0))
 }
 
+/// The shortest useful description: "leg_2 mesh oak 0.04x0.04x0.7 at 0.7,0.3,0.35 in table".
+pub fn line(pass: &Pass, id: &str) -> Result<String> {
+    let o = pass.doc.object(id)?;
+    let list = |v: DVec3, by: &str| v.to_array().map(|x| ((x * 1000.0).round() / 1000.0 + 0.0).to_string()).join(by);
+    let kind = match &o.kind {
+        Kind::Mesh { .. } => "mesh",
+        Kind::Group => "group",
+        Kind::Light(_) => "light",
+        Kind::Camera(_) => "camera",
+    };
+    let mut out = format!("{id} {kind}");
+    if let Some(m) = &o.material {
+        out += &format!(" {m}");
+    }
+    match world_bounds(pass, id) {
+        Ok(Some((a, b))) => out += &format!(" {} at {}", list(b - a, "x"), list((a + b) / 2.0, ",")),
+        Ok(None) => out += &format!(" at {}", list(pass.world(id)?.translation, ",")),
+        Err(e) => out += &format!(" ERROR {e:#}"),
+    }
+    if let Some(p) = &o.parent {
+        out += &format!(" in {p}");
+    }
+    for (on, word) in [(!o.visible, " hidden"), (o.locked, " locked")] {
+        if on {
+            out += word;
+        }
+    }
+    Ok(out)
+}
+
 /// One line of facts per object.
 pub fn brief(pass: &Pass, id: &str) -> Result<Value> {
     let o = pass.doc.object(id)?;
@@ -125,8 +155,9 @@ pub fn brief(pass: &Pass, id: &str) -> Result<Value> {
             let found = pass.object(id)?;
             let m = &found.1;
             f.extend([("recipe", json!(recipe(pass, id)?)), ("faces", json!(m.faces.len()))]);
-            if pass.closed(&found) {
-                f.push(("volume", json!(round(m.volume() * w.matrix3.determinant().abs()))));
+            let known = pass.facts(&found);
+            if known.closed {
+                f.push(("volume", json!(round(known.volume * w.matrix3.determinant().abs()))));
             } else {
                 f.push(("closed", json!(false)));
             }
@@ -155,9 +186,9 @@ pub fn object(pass: &Pass, id: &str) -> Result<Value> {
         Kind::Mesh { nodes, output } => {
             v["nodes"] = serde_json::to_value(nodes)?;
             v["output"] = json!(output);
-            if let Ok((_, m)) = pass.object(id) {
-                v["tags"] = tags(&m);
-                v["problems"] = json!([mesh_issues(&m), recipe_issues(pass, id)].concat());
+            if let Ok(found) = pass.object(id) {
+                v["tags"] = tags(&found.1);
+                v["problems"] = json!([pass.facts(&found).issues.clone(), recipe_issues(pass, id)].concat());
             }
         }
         Kind::Light(l) => v["light"] = serde_json::to_value(l)?,
@@ -202,7 +233,7 @@ pub fn faces(pass: &Pass, id: &str, node: Option<&str>, sel: &Select, limit: usi
         .map(|&i| {
             let f = &m.faces[i as usize];
             json!({"face": i, "center": vec(m.center(f)), "normal": vec(m.normal(f)), "area": round(m.area_vec(f).length() / 2.0),
-                   "verts": f.v, "tags": f.attr.tags, "material": f.attr.material})
+                   "verts": f.v[..], "tags": f.attr.tags, "material": f.attr.material})
         })
         .collect();
     Ok(json!({"matched": hit.len(), "shown": list.len(), "faces": list}))
@@ -232,8 +263,8 @@ pub fn mesh_issues(m: &Mesh) -> Vec<Value> {
     }
     let edges = m.edges();
     let at = |e: Option<&(u32, u32)>| e.map_or(Value::Null, |e| vec((m.pos[e.0 as usize] + m.pos[e.1 as usize]) / 2.0));
-    let open: BTreeSet<_> = edges.iter().filter(|(_, f)| f.len() == 1).map(|(e, _)| *e).collect();
-    let multi: BTreeSet<_> = edges.iter().filter(|(_, f)| f.len() > 2).map(|(e, _)| *e).collect();
+    let open: BTreeSet<_> = edges.iter().filter(|(_, f)| f.len() == 1).map(|(e, _)| e).collect();
+    let multi: BTreeSet<_> = edges.iter().filter(|(_, f)| f.len() > 2).map(|(e, _)| e).collect();
     if !open.is_empty() {
         let msg = format!("{} open edges, e.g. at {}: this is a surface, not a solid", open.len(), at(open.first()));
         out.push(issue("warning", "open_edges", msg, "fine for sheets and terrain; otherwise add a repair or solidify step"));
@@ -242,11 +273,7 @@ pub fn mesh_issues(m: &Mesh) -> Vec<Value> {
         let msg = format!("{} edges are shared by more than two faces, e.g. at {}", multi.len(), at(multi.first()));
         out.push(issue("error", "non_manifold", msg, "parts touch along an edge or a wall is doubled: overlap them slightly and use boolean union instead of join"));
     }
-    let mut dirs: HashMap<(u32, u32), i32> = HashMap::new();
-    for (a, b) in m.faces.iter().flat_map(|f| ring(&f.v)) {
-        *dirs.entry(edge(a, b)).or_default() += if a < b { 1 } else { -1 };
-    }
-    let bad = edges.iter().filter(|(e, f)| f.len() == 2 && dirs[*e] != 0).count();
+    let bad = edges.iter().filter(|(_, f)| f.len() == 2 && f[0].forward() == f[1].forward()).count();
     if bad > 0 {
         out.push(issue("error", "winding", format!("neighbouring faces point in opposite directions along {bad} edges"), "add a repair step"));
     }
@@ -259,7 +286,9 @@ pub fn mesh_issues(m: &Mesh) -> Vec<Value> {
         if m.volume() < 0.0 {
             out.push(issue("error", "inside_out", "the solid is inside out".into(), "add a repair step"));
         }
-        if m.faces.iter().map(|f| f.v.len() - 2).sum::<usize>() > EXACT_LIMIT {
+        if m.clean || geom::apart_from_itself(m) {
+            // Proven in a moment; the exact test below is only for what looks suspicious.
+        } else if m.faces.iter().map(|f| f.v.len() - 2).sum::<usize>() > EXACT_LIMIT {
             out.push(issue("info", "not_checked", "too dense for the self-intersection check".into(), ""));
         } else if geom::to_manifold(m).is_ok_and(|s| s.has_self_intersections()) {
             out.push(issue("warning", "self_intersection", "the surface passes through itself".into(), "reduce the bevel, inset or offset that causes it, or combine overlapping parts with boolean union"));
@@ -274,7 +303,12 @@ pub fn recipe_issues(pass: &Pass, id: &str) -> Vec<Value> {
     let bounds = |n: &String| pass.node(id, n).ok().and_then(|(_, m)| m.bounds());
     let mut out = vec![];
     for n in all.iter().filter(|n| n.enabled && n.op_name() == "boolean" && n.op.get("mode").is_some_and(|m| m != "union")) {
-        let Some((lo, hi)) = n.inputs.first().and_then(bounds) else { continue };
+        // What a chain of cuts started from is at least as large as what this cut finds.
+        let mut first = n.inputs.first();
+        while let Some(b) = first.and_then(|f| all.iter().find(|x| x.id == *f)).filter(|b| b.enabled && b.op.get("mode").is_some_and(|m| m == "difference")) {
+            first = b.inputs.first();
+        }
+        let Some((lo, hi)) = first.and_then(bounds) else { continue };
         for i in &n.inputs[1..] {
             if bounds(i).is_some_and(|(a, b)| a.cmpgt(hi).any() || b.cmplt(lo).any()) {
                 let msg = format!("'{i}' does not reach '{}', so '{}' has no effect there", n.inputs[0], n.id);
@@ -289,7 +323,15 @@ struct Part {
     id: String,
     min: DVec3,
     max: DVec3,
-    world: Arc<Mesh>,
+    world: Mesh,
+    /// Made when a distance is asked for; one object is often compared with many.
+    solid: std::cell::OnceCell<Option<manifold_rust::manifold::Manifold>>,
+}
+
+impl Part {
+    fn solid(&self) -> Option<&manifold_rust::manifold::Manifold> {
+        self.solid.get_or_init(|| geom::to_manifold(&self.world).ok()).as_ref()
+    }
 }
 
 fn part(pass: &Pass, id: &str) -> Result<Option<Part>> {
@@ -300,7 +342,7 @@ fn part(pass: &Pass, id: &str) -> Result<Option<Part>> {
     } else {
         m.pos = pass.posed(id)?;
     }
-    Ok(m.bounds().map(|(min, max)| Part { id: id.into(), min, max, world: Arc::new(m) }))
+    Ok(m.bounds().map(|(min, max)| Part { id: id.into(), min, max, world: m, solid: Default::default() }))
 }
 
 fn box_gap(a: &Part, b: &Part) -> f64 {
@@ -313,8 +355,7 @@ fn gap(a: &Part, b: &Part, search: f64) -> Option<f64> {
         return None;
     }
     let reach = search.min((a.max.max(b.max) - a.min.min(b.min)).length() * 1.01);
-    let (x, y) = (geom::to_manifold(&a.world).ok()?, geom::to_manifold(&b.world).ok()?);
-    Some(x.min_gap(&y, reach))
+    Some(a.solid()?.min_gap(b.solid()?, reach))
 }
 
 /// Problems of every visible object, plus how parts relate in space.
@@ -333,9 +374,9 @@ pub fn validate(pass: &Pass, only: Option<&BTreeSet<String>>) -> Result<Value> {
         match pass.object(id) {
             Err(e) if wanted => add(issue("error", "recipe", format!("{e:#}"), "fix the named step with update_node")),
             Err(_) => {}
-            Ok((_, m)) => {
+            Ok(found) => {
                 if wanted {
-                    mesh_issues(&m).into_iter().chain(recipe_issues(pass, id)).for_each(&mut add);
+                    pass.facts(&found).issues.iter().cloned().chain(recipe_issues(pass, id)).for_each(&mut add);
                 }
                 if pass.doc.shown(id) {
                     parts.extend(part(pass, id)?);
@@ -418,21 +459,35 @@ pub fn slots(m: &Mesh) -> Vec<Option<String>> {
     out
 }
 
-/// Normal of every face corner: smooth across gentle edges, sharp across hard ones.
-pub fn corner_normals(m: &Mesh, degrees: f64) -> Vec<Vec<DVec3>> {
-    let area: Vec<DVec3> = m.faces.iter().map(|f| m.area_vec(f)).collect();
-    let unit: Vec<DVec3> = area.iter().map(|a| a.normalize_or_zero()).collect();
-    let mut around = vec![vec![]; m.pos.len()];
-    for (i, f) in m.faces.iter().enumerate() {
-        f.v.iter().for_each(|&v| around[v as usize].push(i));
+/// One normal for each corner of each face, face after face.
+pub struct Corners {
+    start: Vec<u32>,
+    normals: Vec<DVec3>,
+}
+
+impl Corners {
+    pub fn of(&self, face: usize) -> &[DVec3] {
+        &self.normals[self.start[face] as usize..self.start[face + 1] as usize]
     }
+}
+
+/// Normal of every face corner: smooth across gentle edges, sharp across hard ones.
+pub fn corner_normals(m: &Mesh, degrees: f64) -> Corners {
+    let (area, unit): (Vec<DVec3>, Vec<DVec3>) = m.faces.par_iter().with_min_len(CHUNK).map(|f| { let a = m.area_vec(f); (a, a.normalize_or_zero()) }).unzip();
+    let around = m.around();
     let cos = degrees.to_radians().cos();
     let corner = |i: usize, v: u32| {
-        let near = around[v as usize].iter().filter(|&&j| unit[i].dot(unit[j]) >= cos);
-        let n = near.map(|&j| area[j]).sum::<DVec3>().normalize_or_zero();
+        let near = around.of(v as usize).iter().filter(|&&j| unit[i].dot(unit[j as usize]) >= cos);
+        let n = near.map(|&j| area[j as usize]).sum::<DVec3>().normalize_or_zero();
         if n == DVec3::ZERO { unit[i] } else { n }
     };
-    m.faces.iter().enumerate().map(|(i, f)| f.v.iter().map(|&v| corner(i, v)).collect()).collect()
+    let mut start = Vec::with_capacity(m.faces.len() + 1);
+    start.push(0);
+    m.faces.iter().for_each(|f| start.push(start[start.len() - 1] + f.v.len() as u32));
+    let part = |(k, faces): (usize, &[Face])| -> Vec<DVec3> {
+        faces.iter().enumerate().flat_map(|(i, f)| f.v.iter().map(move |&v| (k * CHUNK + i, v))).map(|(i, v)| corner(i, v)).collect()
+    };
+    Corners { start, normals: m.faces.par_chunks(CHUNK).enumerate().map(part).collect::<Vec<_>>().concat() }
 }
 
 /// Unit vector as two 16-bit numbers (octahedral mapping).
@@ -448,59 +503,55 @@ fn pack_normal(n: DVec3) -> [i16; 2] {
 
 /// Binary layout documented in docs/ARCHITECTURE.md; read by forma-render.
 pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>) -> Vec<u8> {
+    const NONE: u32 = u32::MAX;
     let slots = slots(m);
     let normals = corner_normals(m, 35.0);
-    // Corners of a vertex that share a normal share a render vertex. Few differ, so a short list beats hashing.
-    let mut variants: Vec<Vec<([i16; 2], u32)>> = vec![vec![]; m.pos.len()];
-    let mut verts: Vec<u8> = Vec::with_capacity(m.pos.len() * 16);
-    let mut count = 0u32;
-    let mut weights: Vec<u8> = vec![];
-    let put = |out: &mut Vec<u8>, p: DVec3| p.as_vec3().to_array().iter().for_each(|x| out.extend(x.to_le_bytes()));
+    let packed: Vec<[i16; 2]> = normals.normals.par_iter().with_min_len(CHUNK).map(|n| pack_normal(*n)).collect();
+    let tris = m.triangles();
+    // Corners of a vertex that share a normal share a render vertex: a short chain per vertex beats hashing.
+    let mut head = vec![NONE; m.pos.len()];
+    let mut next: Vec<u32> = Vec::with_capacity(m.pos.len());
+    let mut source: Vec<u32> = Vec::with_capacity(m.pos.len());
+    let mut verts: Vec<[u32; 4]> = Vec::with_capacity(m.pos.len());
     let mut by_slot: Vec<(Vec<u32>, Vec<u32>)> = vec![Default::default(); slots.len()];
-    for (t, i) in m.triangles() {
-        let f = &m.faces[i as usize];
+    for (t, i) in &tris {
+        let f = &m.faces[*i as usize];
         let slot = if slots.len() == 1 { 0 } else { slots.iter().position(|s| *s == f.attr.material).unwrap() };
         for v in t {
-            let n = pack_normal(normals[i as usize][f.v.iter().position(|x| *x == v).unwrap()]);
-            let list = &mut variants[v as usize];
-            let index = list.iter().find(|x| x.0 == n).map_or(count, |x| x.1);
-            if index == count {
-                list.push((n, count));
-                count += 1;
-                put(&mut verts, m.pos[v as usize]);
-                n.iter().for_each(|x| verts.extend(x.to_le_bytes()));
-                weights.extend(skin.iter().flat_map(|s| s[v as usize].as_flattened()));
+            let n = packed[normals.start[*i as usize] as usize + f.v.iter().position(|x| x == v).unwrap()];
+            let bits = bytemuck::cast(n);
+            let mut at = head[*v as usize];
+            while at != NONE && verts[at as usize][3] != bits {
+                at = next[at as usize];
             }
-            by_slot[slot].0.push(index);
+            if at == NONE {
+                at = verts.len() as u32;
+                let [x, y, z] = m.pos[*v as usize].as_vec3().to_array().map(f32::to_bits);
+                verts.push([x, y, z, bits]);
+                source.push(*v);
+                next.push(std::mem::replace(&mut head[*v as usize], at));
+            }
+            by_slot[slot].0.push(at);
         }
-        by_slot[slot].1.push(i);
+        by_slot[slot].1.push(*i);
     }
     // Triangles left where a face has a hole are one face to the eye: hide the lines between them.
-    let inner = |f: &[u32]| {
+    let inner = |f: &[Use]| {
         let [a, b] = f else { return false };
-        let (a, b) = (&m.faces[*a as usize], &m.faces[*b as usize]);
+        let (a, b) = (&m.faces[a.face()], &m.faces[b.face()]);
         a.v.len() == 3 && b.v.len() == 3 && a.attr == b.attr && m.normal(a).dot(m.normal(b)) > 1.0 - 1e-9
     };
-    let mut edges: Vec<_> = m.edges().into_iter().filter(|(_, f)| !inner(f)).map(|(e, _)| e).collect();
-    edges.sort_unstable();
-    let indices: usize = by_slot.iter().map(|s| s.0.len()).sum();
-    let mut out = Vec::with_capacity(20 + verts.len() + indices / 3 * 16 + edges.len() * 32);
-    let word = |out: &mut Vec<u8>, x: u32| out.extend(x.to_le_bytes());
-    [0x324D5246, count, indices as u32, slots.len() as u32, edges.len() as u32].into_iter().for_each(|x| word(&mut out, x));
-    out.extend(verts);
-    by_slot.iter().flat_map(|s| &s.0).for_each(|x| word(&mut out, *x));
-    by_slot.iter().flat_map(|s| &s.1).for_each(|x| word(&mut out, *x));
-    let mut first = 0;
+    let table = m.edges();
+    let edges: Vec<[u32; 2]> = table.iter().filter(|(_, f)| !inner(f)).map(|((a, b), _)| [head[a as usize], head[b as usize]]).collect();
+    let mut groups: Vec<[u32; 3]> = vec![];
     for (i, s) in by_slot.iter().enumerate() {
-        [first, s.0.len() as u32, i as u32].into_iter().for_each(|x| word(&mut out, x));
-        first += s.0.len() as u32;
+        groups.push([groups.last().map_or(0, |g| g[0] + g[1]), s.0.len() as u32, i as u32]);
     }
-    for (a, b) in edges {
-        word(&mut out, a);
-        word(&mut out, b);
-        put(&mut out, m.pos[a as usize]);
-        put(&mut out, m.pos[b as usize]);
-    }
-    out.extend(weights);
-    out
+    let weights: Vec<crate::rig::Weight> = skin.map_or(vec![], |s| source.iter().map(|&v| s[v as usize]).collect());
+    let header = [0x334D5246, verts.len() as u32, tris.len() as u32 * 3, slots.len() as u32, edges.len() as u32];
+    let mut parts: Vec<&[u8]> = vec![bytemuck::cast_slice(&header), bytemuck::cast_slice(&verts)];
+    parts.extend(by_slot.iter().map(|s| bytemuck::cast_slice::<u32, u8>(&s.0)));
+    parts.extend(by_slot.iter().map(|s| bytemuck::cast_slice::<u32, u8>(&s.1)));
+    parts.extend([bytemuck::cast_slice(&groups), bytemuck::cast_slice(&source), bytemuck::cast_slice(&edges), weights.as_flattened().as_flattened()]);
+    parts.concat()
 }

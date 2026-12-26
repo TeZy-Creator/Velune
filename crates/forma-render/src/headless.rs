@@ -10,8 +10,8 @@ pub struct Headless {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: wgpu::AdapterInfo,
-    /// The last target, with its size.
-    target: Option<((u32, u32), wgpu::Texture, wgpu::Buffer)>,
+    /// The last targets, with their size.
+    targets: ((u32, u32), Vec<(wgpu::Texture, wgpu::Buffer)>),
 }
 
 impl Headless {
@@ -43,7 +43,7 @@ impl Headless {
                 match adapter.request_device(&crate::device_descriptor(&adapter)).await {
                     Ok((device, queue)) => {
                         let renderer = Renderer::new(device.clone(), queue.clone(), FORMAT);
-                        return Ok(Self { renderer, device, queue, adapter: adapter.get_info(), target: None });
+                        return Ok(Self { renderer, device, queue, adapter: adapter.get_info(), targets: Default::default() });
                     }
                     Err(e) => failure = e.into(),
                 }
@@ -58,15 +58,19 @@ impl Headless {
     }
 
     pub fn set_mesh(&mut self, key: &str, mesh: &MeshData) {
-        self.renderer.set_mesh(key, mesh);
+        self.renderer.set_mesh(key, mesh.clone());
     }
 
     pub fn set_highlight(&mut self, highlight: Highlight) {
         self.renderer.set_highlight(highlight);
     }
 
-    fn target(&mut self, width: u32, height: u32) -> &((u32, u32), wgpu::Texture, wgpu::Buffer) {
-        if self.target.as_ref().is_none_or(|t| t.0 != (width, height)) {
+    /// Pictures to draw into with buffers to read them from; the last ones are kept.
+    fn targets(&mut self, width: u32, height: u32, count: usize) -> &[(wgpu::Texture, wgpu::Buffer)] {
+        if self.targets.0 != (width, height) {
+            self.targets = ((width, height), vec![]);
+        }
+        while self.targets.1.len() < count {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -85,14 +89,14 @@ impl Headless {
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            self.target = Some(((width, height), texture, buffer));
+            self.targets.1.push((texture, buffer));
         }
-        self.target.as_ref().expect("created above")
+        &self.targets.1[..count]
     }
 
     /// Draws the current scene and waits for the GPU, without reading the pixels back.
     pub fn draw(&mut self, camera: &Camera, width: u32, height: u32) -> Result<()> {
-        let view = self.target(width, height).1.create_view(&Default::default());
+        let view = self.targets(width, height, 1)[0].0.create_view(&Default::default());
         self.renderer.render(&view, width, height, camera);
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(())
@@ -106,35 +110,47 @@ impl Headless {
 
     /// The same for what the renderer shows now.
     pub fn pixels(&mut self, camera: &Camera, width: u32, height: u32) -> Result<Vec<u8>> {
+        Ok(self.views(std::slice::from_ref(camera), width, height)?.remove(0))
+    }
+
+    /// One picture per camera. The GPU gets all the work before anybody waits for it.
+    pub fn views(&mut self, cameras: &[Camera], width: u32, height: u32) -> Result<Vec<Vec<u8>>> {
         let max = self.device.limits().max_texture_dimension_2d.min(4096);
         let (width, height) = (width.clamp(1, max), height.clamp(1, max));
-        let (_, texture, buffer) = self.target(width, height).clone();
-        self.renderer.render(&texture.create_view(&Default::default()), width, height, camera);
-
         let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
-            },
-            texture.size(),
-        );
-        self.queue.submit([encoder.finish()]);
+        let targets = self.targets(width, height, cameras.len()).to_vec();
         let (tx, rx) = std::sync::mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = tx.send(r);
-        });
+        for (camera, (texture, buffer)) in cameras.iter().zip(&targets) {
+            self.renderer.render(&texture.create_view(&Default::default()), width, height, camera);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                },
+                texture.size(),
+            );
+            self.queue.submit([encoder.finish()]);
+            let tx = tx.clone();
+            buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+                let _ = tx.send(r);
+            });
+        }
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
-        rx.recv()??;
-        let data = buffer.get_mapped_range(..)?;
-        let pixels: Vec<u8> =
-            data.chunks(row as usize).flat_map(|r| &r[..width as usize * 4]).copied().collect();
-        ensure!(pixels.len() == (width * height * 4) as usize, "short readback");
-        drop(data);
-        buffer.unmap();
-        Ok(pixels)
+        targets
+            .iter()
+            .map(|(_, buffer)| {
+                rx.recv()??;
+                let data = buffer.get_mapped_range(..)?;
+                let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+                data.chunks(row as usize).for_each(|r| pixels.extend_from_slice(&r[..width as usize * 4]));
+                ensure!(pixels.len() == (width * height * 4) as usize, "short readback");
+                drop(data);
+                buffer.unmap();
+                Ok(pixels)
+            })
+            .collect()
     }
 
     /// Picks in the scene of the last `render` call.

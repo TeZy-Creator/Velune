@@ -47,6 +47,23 @@ fn each(o: &Map<String, Value>, params: &Params, out: &mut Vec<Value>) -> Result
     Ok(())
 }
 
+/// An expression with a variable written out as a number.
+fn replaced(e: &str, name: &str, i: f64) -> String {
+    let (mut out, mut word) = (String::new(), String::new());
+    for c in e.chars().chain(['\0']) {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+            word.push(c);
+            continue;
+        }
+        out += &if word == name { format!("({i})") } else { std::mem::take(&mut word) };
+        word.clear();
+        if c != '\0' {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Writes a loop variable into a command: `=…i…` gets the number, `{…}` in other text is computed.
 pub fn substitute(v: &mut Value, name: &str, i: f64, params: &Params) -> Result<()> {
     match v {
@@ -56,29 +73,16 @@ pub fn substitute(v: &mut Value, name: &str, i: f64, params: &Params) -> Result<
         Value::Object(o) => o.values_mut().try_for_each(|v| substitute(v, name, i, params)),
         Value::String(s) => {
             if let Some(e) = s.strip_prefix('=') {
-                let mut out = String::from("=");
-                let mut word = String::new();
-                for c in e.chars().chain(['\0']) {
-                    if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-                        word.push(c);
-                        continue;
-                    }
-                    out += &if word == name { format!("({i})") } else { std::mem::take(&mut word) };
-                    word.clear();
-                    if c != '\0' {
-                        out.push(c);
-                    }
-                }
-                *s = out;
+                *s = format!("={}", replaced(e, name, i));
             } else {
                 let mut out = String::new();
                 let mut rest = s.as_str();
                 while let Some((before, (inside, after))) = rest.split_once('{').and_then(|(b, r)| Some((b, r.split_once('}')?))) {
-                    let n = eval(inside, &mut |n| if n == name { Ok(i) } else { lookup(params, n) });
+                    let inside = replaced(inside, name, i);
                     out += before;
-                    match n {
+                    match eval(&inside, &mut |n| lookup(params, n)) {
                         Ok(n) => out += &n.to_string(),
-                        Err(_) => out += &format!("{{{inside}}}"), // text of an outer loop, or plain braces
+                        Err(_) => out += &format!("{{{inside}}}"), // waits for a loop further in, or plain braces
                     }
                     rest = after;
                 }

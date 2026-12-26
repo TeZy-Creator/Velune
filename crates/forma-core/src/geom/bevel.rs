@@ -64,15 +64,18 @@ pub fn bevel(node: &str, input: &Mesh, select: &Select, width: f64, segments: u3
     let mut chosen: BTreeSet<Edge> = select
         .edges(input)?
         .into_iter()
-        .filter(|e| edges[e].len() == 2)
+        .filter(|&e| edges.of(e).len() == 2)
         .filter(|&(a, b)| {
             // Both faces must traverse the edge in opposite directions.
-            let dirs = edges[&(a, b)].iter().filter(|&&f| ring(&input.faces[f as usize].v).any(|x| x == (a, b)));
-            dirs.count() == 1
+            let u = edges.of((a, b));
+            u[0].forward() != u[1].forward()
         })
         .collect();
     // Flat edges (boolean triangulation, grid lines) would add nothing but slivers next to real ones.
-    let flat = |e: &Edge| input.normal(&input.faces[edges[e][0] as usize]).dot(input.normal(&input.faces[edges[e][1] as usize])) > 0.99999;
+    let flat = |e: &Edge| {
+        let u = edges.of(*e);
+        input.normal(&input.faces[u[0].face()]).dot(input.normal(&input.faces[u[1].face()])) > 0.99999
+    };
     if !chosen.iter().all(flat) {
         chosen.retain(|e| !flat(e));
     }
@@ -178,7 +181,7 @@ pub fn bevel(node: &str, input: &Mesh, select: &Select, width: f64, segments: u3
         bail!("some edges next to the selection have no length, so nothing fits; run repair first");
     }
 
-    let mut m = Mesh { pos: input.pos.clone(), faces: vec![] };
+    let mut m = Mesh { pos: input.pos.clone(), ..Default::default() };
     for (s, &v) in slots.iter_mut().zip(&origin) {
         s.id = m.vert(pos(v) + s.dir * width);
     }

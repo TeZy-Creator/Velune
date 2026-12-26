@@ -61,7 +61,7 @@ impl Raw {
         }
         Raw {
             positions: m.pos.iter().flat_map(|p| p.to_array()).collect(),
-            faces: m.faces.iter().map(|f| f.v.clone()).collect(),
+            faces: m.faces.iter().map(|f| f.v.to_vec()).collect(),
             attrs,
             face_attrs,
         }
@@ -76,8 +76,9 @@ impl Raw {
         let m = Mesh {
             pos: self.positions.as_chunks::<3>().0.iter().map(|p| DVec3::from(*p)).collect(),
             faces: faces
-                .map(|(v, a)| Ok(Face { v, attr: attrs.get(a as usize).context("a stored mesh is damaged")?.clone() }))
+                .map(|(v, a)| Ok(Face { v: v.into(), attr: attrs.get(a as usize).context("a stored mesh is damaged")?.clone() }))
                 .collect::<Result<_>>()?,
+            clean: false,
         };
         m.check()?;
         Ok(m)

@@ -46,10 +46,16 @@ pub fn put(ev: &Evaluator, rgba: Vec<u8>) -> String {
     id
 }
 
+/// Quick rather than small: files are a tenth larger and written several times faster.
+pub fn encode(w: u32, h: u32, pixels: &[u8], kind: image::ExtendedColorType) -> Result<Vec<u8>> {
+    use image::{ImageEncoder, codecs::png};
+    let mut out = vec![];
+    png::PngEncoder::new_with_quality(&mut out, png::CompressionType::Fast, png::FilterType::Sub).write_image(pixels, w, h, kind)?;
+    Ok(out)
+}
+
 pub fn png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
-    let mut out = std::io::Cursor::new(vec![]);
-    image::write_buffer_with_format(&mut out, rgba, w, h, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)?;
-    Ok(out.into_inner())
+    encode(w, h, rgba, image::ExtendedColorType::Rgba8)
 }
 
 pub fn from_png(bytes: &[u8]) -> Result<Vec<u8>> {

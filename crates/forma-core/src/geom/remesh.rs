@@ -1,6 +1,7 @@
 //! Voxel remesh: winding-number occupancy, surface nets, then projection back onto the source.
 use super::organic::{level_set, surface_nets};
 use super::*;
+use rayon::prelude::*;
 
 /// Ericson, Real-Time Collision Detection 5.1.5.
 fn closest_on(p: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
@@ -179,8 +180,6 @@ pub fn remesh(node: &str, input: &Mesh, size: f64) -> Result<Mesh> {
         let hi = lo + DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64) * cell;
         m = level_set(&sdf, lo, hi, cell, &attr)?;
     }
-    for p in &mut m.pos {
-        *p = project(*p);
-    }
+    m.pos.par_iter_mut().with_min_len(512).for_each(|p| *p = project(*p));
     Ok(m)
 }

@@ -17,12 +17,25 @@ pub fn generate(name: &str) -> Option<Vec<u8>> {
     let mut height = vec![0f32; SIZE * SIZE];
     let mut out = vec![0u8; SIZE * SIZE * 4];
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    for (y, row) in out.chunks_mut(SIZE * 4).enumerate() {
-        for (x, px) in row.chunks_mut(4).enumerate() {
-            let t = pattern((x as f32 + 0.5) / SIZE as f32, (y as f32 + 0.5) / SIZE as f32);
-            height[y * SIZE + x] = t.height;
+    let rows = |from: usize, out: &mut [u8], height: &mut [f32]| {
+        for (i, (px, h)) in out.chunks_mut(4).zip(height).enumerate() {
+            let t = pattern(((i % SIZE) as f32 + 0.5) / SIZE as f32, ((from + i / SIZE) as f32 + 0.5) / SIZE as f32);
+            *h = t.height;
             (px[0], px[3]) = (byte(t.mix), byte(0.5019 + t.rough));
         }
+    };
+    // The browser build has no threads; there the app sends finished textures.
+    let parts = if cfg!(target_arch = "wasm32") { 1 } else { 8 };
+    if parts == 1 {
+        rows(0, &mut out, &mut height);
+    } else {
+        let n = SIZE / parts;
+        std::thread::scope(|s| {
+            for (i, (o, h)) in out.chunks_mut(n * SIZE * 4).zip(height.chunks_mut(n * SIZE)).enumerate() {
+                let rows = &rows;
+                s.spawn(move || rows(i * n, o, h));
+            }
+        });
     }
     let at = |x: usize, y: usize| height[(y % SIZE) * SIZE + x % SIZE];
     for y in 0..SIZE {

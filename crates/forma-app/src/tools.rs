@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const INSTRUCTIONS: &str = "FORMA is a 3D modeling and animation app you share live with a person. \
-Call guide once: it lists everything you need on one page. Then apply commands in labelled transactions, \
-look at the result with render, and run validate before you say something is done.";
+Call guide once: it lists everything you need on one page. Then apply commands in labelled transactions (with render:{} to see the result in the same call), \
+and run validate before you say something is done.";
 
 /// (name, description, input schema)
 pub fn list() -> Vec<(&'static str, String, Value)> {
@@ -25,7 +25,7 @@ pub fn list() -> Vec<(&'static str, String, Value)> {
         ("guide", format!("How to model here, on one page; read before the first apply. For more detail pass a topic ({}) or the name of any command or op.", reference::TOPICS.join(", ")),
          object(json!({"topic": {"type": "string"}}), &[])),
         ("scene", "Everything in the project: objects with size, position, recipe and errors; parameters; materials; what others changed since you last looked.".into(),
-         object(json!({}), &[])),
+         object(json!({"find": {"type": "string", "description": "Only objects with this in their id or name"}}), &[])),
         ("inspect", "One object in full: recipe steps, tags with area/centre/normal, problems. With `select` (and optionally `node`, a step of the recipe) lists the matching faces instead.".into(),
          object(json!({"object": {"type": "string"}, "select": {"type": "object", "description": "see guide topic select"},
                        "node": {"type": "string"}, "limit": {"type": "integer"}, "time": time}), &["object"])),
@@ -36,7 +36,8 @@ pub fn list() -> Vec<(&'static str, String, Value)> {
           Parameters are in guide.").into(),
          object(json!({"label": {"type": "string", "description": "What this does, for the person reading the history"},
                        "commands": {"type": "array", "items": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}},
-                       "dry_run": {"type": "boolean", "description": "Report the result without changing anything"}}), &["commands"])),
+                       "dry_run": {"type": "boolean", "description": "Report the result without changing anything"},
+                       "render": {"type": "object", "description": "Also answer with a picture of the result: arguments of render, or {} for the usual view. Saves a call"}}), &["commands"])),
         ("render", "Picture of the scene. Several views are tiled into one image.".into(),
          object(json!({"views": {"type": "array", "items": {"type": "string"}, "description": "iso (default) iso_back front back left right top bottom, or camera:<object id>"},
                        "times": {"type": "array", "items": {"type": "number"}, "description": "Seconds of the animation; each gives its own picture, e.g. [0, 0.5, 1] to check a movement. At most 16 pictures"},
@@ -78,6 +79,9 @@ pub async fn call(app: Arc<App>, agent: &str, name: &str, args: Value) -> Result
     tokio::task::spawn_blocking(move || {
         let r = run(&app, &agent, &name, args.clone());
         app.log(&agent, summary(&name, &args), r.is_ok());
+        if name == "apply" {
+            app.warm_up();
+        }
         r
     })
     .await?
@@ -101,6 +105,7 @@ fn run(app: &App, agent: &str, name: &str, args: Value) -> Result<Value> {
     let mut args = if args.is_null() { json!({}) } else { args };
     let o = args.as_object_mut().context("arguments must be an object")?;
     let action = o.shift_remove("action").and_then(|v| v.as_str().map(String::from));
+    let picture = if name == "apply" { o.shift_remove("render").filter(|r| !r.is_null()) } else { None };
     let out = match (name, action.as_deref()) {
         ("scene" | "inspect" | "measure" | "apply" | "validate" | "guide", None) => app.call(&actor, name, args)?,
         ("render", None) => return render(app, args),
@@ -120,7 +125,16 @@ fn run(app: &App, agent: &str, name: &str, args: Value) -> Result<Value> {
         _ => bail!("unknown tool '{name}', or its action is missing"),
     };
     let text = out.as_str().map_or_else(|| out.to_string(), String::from);
-    Ok(json!([{"type": "text", "text": text}]))
+    let mut blocks = vec![json!({"type": "text", "text": text})];
+    if let Some(p) = picture.filter(|_| out["status"] == "applied" || out["status"] == "unchanged") {
+        // The change stands even if the picture fails.
+        match render(app, p) {
+            Ok(Value::Array(more)) => blocks.extend(more),
+            Ok(_) => {}
+            Err(e) => blocks.push(json!({"type": "text", "text": format!("no picture: {e:#}")})),
+        }
+    }
+    Ok(blocks.into())
 }
 
 #[derive(Deserialize)]
@@ -212,6 +226,7 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
     let radius = ((max - min).length() / 2.0).max(1e-3);
     let mut tiles = vec![];
     for (scene, cameras) in &moments {
+        let mut seen = vec![];
         for (view, camera) in a.views.iter().zip(cameras) {
             let camera = if let Some((m, c)) = camera {
                 let eye = m.translation.as_vec3();
@@ -241,8 +256,9 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
                 });
                 Camera { up: up.into(), ortho, ..framed((min, max), (w, h), fov, dir, a.target) }
             };
-            tiles.push(app.render(scene, &camera, w, h)?);
+            seen.push(camera);
         }
+        tiles.extend(app.render(scene, &seen, w, h)?);
     }
     let cols = (tiles.len() as f32).sqrt().ceil() as u32;
     let rows = (tiles.len() as u32).div_ceil(cols);
@@ -251,8 +267,9 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
         let t = image::RgbaImage::from_raw(w, h, t).context("renderer returned a wrong size")?;
         image::imageops::replace(&mut img, &t, (i as u32 % cols * w) as i64, (i as u32 / cols * h) as i64);
     }
-    let mut png = std::io::Cursor::new(vec![]);
-    image::DynamicImage::from(img).to_rgb8().write_to(&mut png, image::ImageFormat::Png)?;
+    let (tw, th) = img.dimensions();
+    let rgb: Vec<u8> = img.as_raw().as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let png = forma_core::io::image::encode(tw, th, &rgb, image::ExtendedColorType::Rgb8)?;
     let when = if a.times.is_empty() { String::new() } else { format!(" at {:?} s, all views of a moment together", a.times) };
     let mut note = format!("views (left to right, top to bottom): {}{when}; framed box {min} to {max}", a.views.join(", "));
     if let Some(p) = a.path {
@@ -262,7 +279,7 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
         if p.exists() {
             bail!("{} already exists", p.display());
         }
-        forma_core::io::write(&p, png.get_ref())?;
+        forma_core::io::write(&p, &png)?;
         note += &format!("; written to {}", p.display());
     }
     for (scene, _) in &moments {
@@ -271,5 +288,5 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
             break;
         }
     }
-    Ok(json!([{"type": "image", "data": BASE64_STANDARD.encode(png.into_inner()), "mimeType": "image/png"}, {"type": "text", "text": note}]))
+    Ok(json!([{"type": "image", "data": BASE64_STANDARD.encode(png), "mimeType": "image/png"}, {"type": "text", "text": note}]))
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::doc::euler;
-use crate::mesh::{Edge, Face, Tagger, edge, plane_axes, ring, triangulate_2d};
+use crate::mesh::{Edge, Edges, Face, Ring, Tagger, edge, plane_axes, ring, triangulate_2d};
 use crate::op::{Axis, Keep};
 use crate::select::Select;
 use std::collections::{BTreeSet, HashSet};
@@ -55,33 +55,34 @@ pub(super) fn outline_edges(m: &Mesh, faces: &[u32]) -> Vec<(u32, u32, u32)> {
 
 /// Groups of faces connected through shared edges, keeping only neighbours `same` accepts.
 pub(super) fn components(m: &Mesh, faces: &[u32], same: impl Fn(u32, u32) -> bool) -> Vec<Vec<u32>> {
-    let mut by_edge: HashMap<Edge, Vec<u32>> = HashMap::new();
+    // Vertices are renumbered, so that a few faces of a large mesh cost only what they are.
+    let mut near: FxMap<u32, u32> = FxMap::default();
+    let few = faces.len() * 8 < m.pos.len();
+    let mut rings: Vec<Ring> = vec![];
     for &f in faces {
-        for (a, b) in ring(&m.faces[f as usize].v) {
-            by_edge.entry(edge(a, b)).or_default().push(f);
-        }
+        rings.push(m.faces[f as usize].v.iter().map(|&v| if few { let n = near.len() as u32; *near.entry(v).or_insert(n) } else { v }).collect());
     }
-    let mut seen = HashSet::new();
+    let edges = Edges::new(if few { near.len() } else { m.pos.len() }, rings.iter().map(|r| &r[..]));
+    let mut seen = vec![false; faces.len()];
     let mut out = vec![];
-    for &f in faces {
-        if !seen.insert(f) {
+    for i in 0..faces.len() {
+        if std::mem::replace(&mut seen[i], true) {
             continue;
         }
-        let mut group = vec![f];
-        let mut i = 0;
-        while i < group.len() {
-            let g = group[i];
-            for (a, b) in ring(&m.faces[g as usize].v) {
-                for &h in &by_edge[&edge(a, b)] {
-                    if !seen.contains(&h) && same(f, h) {
-                        seen.insert(h);
+        let mut group = vec![i];
+        let mut k = 0;
+        while k < group.len() {
+            for (a, b) in ring(&rings[group[k]]) {
+                for h in edges.of((a, b)).iter().map(|u| u.face()) {
+                    if !seen[h] && same(faces[i], faces[h]) {
+                        seen[h] = true;
                         group.push(h);
                     }
                 }
             }
-            i += 1;
+            k += 1;
         }
-        out.push(group);
+        out.push(group.into_iter().map(|g| faces[g]).collect());
     }
     out
 }
@@ -198,7 +199,7 @@ pub fn inset(node: &str, input: &Mesh, select: &Select, width: f64, depth: f64) 
             m.face([face.v[i], face.v[j], inner[j], inner[i]], &border);
         }
         let target = &mut m.faces[f as usize];
-        target.v = inner;
+        target.v = inner.into();
         target.attr = inner_tag.add(&face.attr, &format!("{node}.inner"));
     }
     Ok(m)
@@ -220,28 +221,13 @@ pub fn subdivide(input: &Mesh, levels: u32, smooth: bool, crease: Option<&Select
 }
 
 fn subdivide_once(m: &Mesh, smooth: bool, creases: &HashSet<Edge>) -> (Mesh, HashSet<Edge>) {
-    let mut index: FxMap<Edge, usize> = FxMap::with_capacity_and_hasher(m.pos.len() * 2, Default::default());
-    let mut edges: Vec<(Edge, usize, DVec3)> = vec![]; // (edge, face count, sum of face points)
+    let table = m.edges();
     let face_points: Vec<DVec3> = m.faces.iter().map(|f| m.center(f)).collect();
-    let mut face_edges = vec![];
-    for (f, face) in m.faces.iter().enumerate() {
-        let ids: Vec<usize> = ring(&face.v)
-            .map(|(a, b)| {
-                let e = edge(a, b);
-                let i = *index.entry(e).or_insert_with(|| {
-                    edges.push((e, 0, DVec3::ZERO));
-                    edges.len() - 1
-                });
-                edges[i].1 += 1;
-                edges[i].2 += face_points[f];
-                i
-            })
-            .collect();
-        face_edges.push(ids);
-    }
-    let sharp: Vec<bool> = edges.iter().map(|(e, n, _)| *n != 2 || creases.contains(e)).collect();
+    let edges: Vec<(Edge, usize, DVec3)> = // (edge, face count, sum of face points)
+        table.iter().map(|(e, u)| (e, u.len(), u.iter().map(|u| face_points[u.face()]).sum())).collect();
+    let sharp: Vec<bool> = edges.iter().map(|(e, n, _)| *n != 2 || (!creases.is_empty() && creases.contains(e))).collect();
     let nv = m.pos.len();
-    let mut out = Mesh { pos: m.pos.clone(), faces: vec![] };
+    let mut out = Mesh { pos: m.pos.clone(), ..Default::default() };
     if smooth {
         let mut face_sum = vec![(DVec3::ZERO, 0usize); nv];
         for (f, face) in m.faces.iter().enumerate() {
@@ -281,17 +267,20 @@ fn subdivide_once(m: &Mesh, smooth: bool, creases: &HashSet<Edge>) -> (Mesh, Has
     for (i, &(e, _, faces)) in edges.iter().enumerate() {
         let ends = m.pos[e.0 as usize] + m.pos[e.1 as usize];
         let p = out.vert(if smooth && !sharp[i] { (ends + faces) / 4.0 } else { ends / 2.0 });
-        if creases.contains(&e) {
+        if !creases.is_empty() && creases.contains(&e) {
             child.insert(edge(e.0, p));
             child.insert(edge(e.1, p));
         }
     }
+    out.faces.reserve(m.faces.iter().map(|f| f.v.len()).sum());
     for (f, face) in m.faces.iter().enumerate() {
         let k = face.v.len();
+        let mid = |i: usize| first_edge + table.index((face.v[i], face.v[(i + 1) % k])).expect("an edge of this mesh") as u32;
+        let mut prev = mid(k - 1);
         for i in 0..k {
-            let next = first_edge + face_edges[f][i] as u32;
-            let prev = first_edge + face_edges[f][(i + k - 1) % k] as u32;
+            let next = mid(i);
             out.face([face.v[i], next, first_face + f as u32, prev], &face.attr);
+            prev = next;
         }
     }
     (out, child)
@@ -322,7 +311,7 @@ pub fn cut(node: &str, input: &Mesh, origin: V3, normal: V3, keep: Keep) -> Resu
     cap(input.faces.len() as f64 * 2.0)?;
     let size = input.bounds().map_or(1.0, |(a, b)| (b - a).length()).max(1.0);
     let eps = 1e-9 * size;
-    let mut m = Mesh { pos: input.pos.clone(), faces: vec![] };
+    let mut m = Mesh { pos: input.pos.clone(), ..Default::default() };
     let mut d: Vec<f64> = m.pos.iter().map(|&p| (p - o).dot(n)).map(|d| if d.abs() <= eps { 0.0 } else { d }).collect();
     let mut split: HashMap<Edge, u32> = HashMap::new();
     for face in &input.faces {
@@ -580,7 +569,7 @@ pub fn mirror(input: &Mesh, axis: Axis, offset: f64, merge: bool) -> Result<Mesh
     };
     let size = input.bounds().map_or(1.0, |(a, b)| (b - a).length()).max(1.0);
     let on: Vec<bool> = input.pos.iter().map(|p| merge && (p[a] - offset).abs() <= 1e-6 * size).collect();
-    let mut m = Mesh { pos: input.pos.clone(), faces: vec![] };
+    let mut m = Mesh { pos: input.pos.clone(), ..Default::default() };
     let twin: Vec<u32> = (0..input.pos.len())
         .map(|i| {
             if on[i] {
@@ -631,7 +620,7 @@ pub fn repair(node: &str, input: &Mesh, weld: f64, fill_holes: bool) -> Result<M
         for l in loops(&edges).into_iter().filter(|l| l.len() > 2) {
             let src = m.faces[owner[&(l[0], l[1])] as usize].attr.clone();
             let attr = fresh.get(node, "surface", &src);
-            let face = Face { v: l.clone(), attr: attr.clone() };
+            let face = Face { v: Ring::from_slice(&l), attr: attr.clone() };
             let (c, n) = (m.center(&face), m.normal(&face));
             let off = l.iter().map(|&v| (m.pos[v as usize] - c).dot(n).abs()).fold(0.0, f64::max);
             let radius = l.iter().map(|&v| m.pos[v as usize].distance(c)).fold(0.0, f64::max);
@@ -649,7 +638,7 @@ pub fn repair(node: &str, input: &Mesh, weld: f64, fill_holes: bool) -> Result<M
     let shells: Vec<(Vec<u32>, Mesh)> = components(&m, &all, |_, _| true)
         .into_iter()
         .map(|part| {
-            let mut s = Mesh { pos: vec![], faces: vec![] };
+            let mut s = Mesh { pos: vec![], ..Default::default() };
             let mut map = HashMap::new();
             for &f in &part {
                 let f = &m.faces[f as usize];
@@ -700,12 +689,11 @@ fn orient(m: &mut Mesh) {
         let mut stack = vec![start];
         while let Some(f) = stack.pop() {
             for (a, b) in ring(&m.faces[f].v.clone()) {
-                let users = &edges[&edge(a, b)];
+                let users = edges.of((a, b));
                 if users.len() != 2 {
                     continue;
                 }
-                for &g in users {
-                    let g = g as usize;
+                for g in users.iter().map(|u| u.face()) {
                     if !done[g] {
                         done[g] = true;
                         if ring(&m.faces[g].v).any(|e| e == (a, b)) {
@@ -721,7 +709,7 @@ fn orient(m: &mut Mesh) {
 
 pub fn triangulate(input: &Mesh) -> Result<Mesh> {
     cap(input.faces.iter().map(|f| f.v.len() - 2).sum::<usize>() as f64)?;
-    let mut m = Mesh { pos: input.pos.clone(), faces: vec![] };
+    let mut m = Mesh { pos: input.pos.clone(), ..Default::default() };
     for f in &input.faces {
         for t in input.triangulate(f) {
             m.face(t, &f.attr);

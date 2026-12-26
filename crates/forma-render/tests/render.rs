@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use forma_render::{Camera, Edge, Group, Headless, Highlight, MeshData, Scene, Vertex};
+use forma_render::{Camera, Group, Headless, Highlight, MeshData, Scene, Vertex};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::{Value, json};
 
@@ -16,6 +16,7 @@ fn mesh(points: &[Vec3], faces: &[Vec<u32>], smooth: bool) -> MeshData {
         let flat = (p(f[1]) - p(f[0])).cross(p(f[2]) - p(f[0])).normalize_or_zero();
         let first = m.vertices.len() as u32;
         m.vertices.extend(f.iter().map(|&i| Vertex::new(p(i), if smooth { p(i).normalize() } else { flat })));
+        m.source.extend(f);
         for k in 1..f.len() as u32 - 1 {
             m.indices.extend([first, first + k, first + k + 1]);
             m.faces.push(face as u32);
@@ -23,7 +24,7 @@ fn mesh(points: &[Vec3], faces: &[Vec<u32>], smooth: bool) -> MeshData {
         for k in 0..f.len() {
             let (a, b) = (f[k], f[(k + 1) % f.len()]);
             if seen.insert((a.min(b), a.max(b))) {
-                m.edges.push(Edge { a, b, pa: p(a).into(), pb: p(b).into() });
+                m.edges.push([first + k as u32, first + ((k + 1) % f.len()) as u32]);
             }
         }
     }
@@ -73,6 +74,7 @@ fn torus() -> MeshData {
     for i in 0..n {
         for j in 0..k {
             let (p, normal) = at(i, j);
+            m.source.push(m.vertices.len() as u32);
             m.vertices.push(Vertex::new(p, normal));
             let v = |i: u32, j: u32| (i % n) * k + j % k;
             m.indices.extend([v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j), v(i + 1, j + 1), v(i, j + 1)]);
@@ -326,7 +328,7 @@ fn bytes_round_trip_and_reject_garbage() {
     let bytes = m.to_bytes();
     let indices = 20 + 24 * 16;
     let groups = indices + 36 * 4 + 12 * 4;
-    assert_eq!(bytes.len(), groups + 12 + 12 * 32);
+    assert_eq!(bytes.len(), groups + 12 + 24 * 4 + 12 * 8);
     assert_eq!(MeshData::from_bytes(&bytes).unwrap(), m);
     // Unaligned input.
     let shifted = [&[0u8], &bytes[..]].concat();

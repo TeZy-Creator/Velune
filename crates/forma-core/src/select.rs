@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
 /// Picks faces, edges or vertices. All given conditions must hold; an empty selection means everything.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Select {
     /// Faces carrying this tag, e.g. "extrude1.cap". A trailing * matches a prefix: "bevel2.*".
@@ -108,11 +108,11 @@ impl Select {
         let ids: Option<HashSet<Edge>> =
             self.edges.as_ref().map(|e| e.iter().map(|e| crate::mesh::edge(e[0], e[1])).collect());
         let normals: Vec<DVec3> = m.faces.iter().map(|f| m.normal(f)).collect();
-        let mut out: Vec<Edge> = m
-            .edges()
-            .into_iter()
+        let table = m.edges();
+        let out: Vec<Edge> = table
+            .iter()
             .filter(|(e, f)| {
-                let hits = f.iter().filter(|&&f| mask[f as usize]).count();
+                let hits = f.iter().filter(|f| mask[f.face()]).count();
                 let (a, b) = (m.pos[e.0 as usize], m.pos[e.1 as usize]);
                 hits > 0
                     && (!self.rim || hits < f.len() || f.len() == 1)
@@ -120,7 +120,7 @@ impl Select {
                     && self.inside((a + b) / 2.0)
                     && self.sharper_than.is_none_or(|d| {
                         f.len() != 2
-                            || normals[f[0] as usize].dot(normals[f[1] as usize]) <= d.to_radians().cos() + 1e-9
+                            || normals[f[0].face()].dot(normals[f[1].face()]) <= d.to_radians().cos() + 1e-9
                     })
                     && self.along.is_none_or(|d| {
                         (b - a).normalize_or_zero().dot(DVec3::from(d).normalize_or_zero()).abs() > 0.99
@@ -128,7 +128,6 @@ impl Select {
             })
             .map(|(e, _)| e)
             .collect();
-        out.sort_unstable(); // HashMap order would make results differ between runs
         if out.is_empty() { self.nothing("edges", m) } else { Ok(out) }
     }
 

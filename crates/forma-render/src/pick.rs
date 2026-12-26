@@ -21,12 +21,10 @@ pub struct Mesh {
     /// Box of the vertices that each bone pulls on.
     pub(crate) bone_bounds: Vec<Option<Bounds>>,
     pub(crate) bvh: OnceLock<Bvh>,
-    /// Edge numbers by the position of either end.
-    pub(crate) edge_map: OnceLock<HashMap<[u32; 3], Vec<u32>>>,
-}
-
-fn key(p: [f32; 3]) -> [u32; 3] {
-    p.map(f32::to_bits)
+    /// One vertex here for each original one.
+    pub(crate) places: OnceLock<HashMap<u32, u32>>,
+    /// Edge numbers by the original vertex they start from.
+    pub(crate) edge_map: OnceLock<HashMap<u32, Vec<u32>>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -175,16 +173,10 @@ pub(crate) fn bends(o: &Object, mesh: &Mesh) -> bool {
 pub(crate) fn bent(o: &Object, data: &MeshData) -> MeshData {
     let bones: Vec<Mat4> = o.bones.iter().map(Mat4::from_cols_array).collect();
     let mut out = data.clone();
-    let mut moved = HashMap::with_capacity(data.vertices.len());
     for (v, [bone, share]) in out.vertices.iter_mut().zip(&data.skin) {
         let p = Vec3::from(v.pos);
         let part = |k: usize| bones.get(bone[k] as usize).map_or(p, |m| m.transform_point3(p)) * (share[k] as f32 / 255.0);
-        let q: [f32; 3] = (0..4).map(part).sum::<Vec3>().into();
-        moved.insert(key(v.pos), q);
-        v.pos = q;
-    }
-    for e in &mut out.edges {
-        (e.pa, e.pb) = (moved.get(&key(e.pa)).copied().unwrap_or(e.pa), moved.get(&key(e.pb)).copied().unwrap_or(e.pb));
+        v.pos = (0..4).map(part).sum::<Vec3>().into();
     }
     out
 }
@@ -244,15 +236,15 @@ pub fn pick(
     let normal = model.inverse().transpose().transform_vector3((p1 - p0).cross(p2 - p0)).normalize_or_zero();
     let point = origin + dir * best;
 
-    // Edge records carry no face id, so match them by position against the face's corners.
-    let corners: HashSet<[u32; 3]> = (0..data.faces.len())
+    // Edges carry no face id, so match them by the face's corners.
+    let corners: HashSet<u32> = (0..data.faces.len())
         .filter(|&i| data.faces[i] == face)
-        .flat_map(|i| tri(data, i as u32).map(|p| key(p.into())))
+        .flat_map(|i| [0, 1, 2].map(|k| data.source[data.indices[3 * i + k] as usize]))
         .collect();
     let index = || {
-        let mut map: HashMap<[u32; 3], Vec<u32>> = HashMap::with_capacity(data.edges.len());
+        let mut map: HashMap<u32, Vec<u32>> = HashMap::with_capacity(data.edges.len());
         for (i, e) in data.edges.iter().enumerate() {
-            map.entry(key(e.pa)).or_default().push(i as u32);
+            map.entry(data.source[e[0] as usize]).or_default().push(i as u32);
         }
         map
     };
@@ -269,8 +261,8 @@ pub fn pick(
     let mut edge: Option<(f32, [u32; 2])> = None;
     let mut vertex: Option<(f32, u32)> = None;
     for &i in corners.iter().filter_map(|c| edge_map.get(c)).flatten() {
-        let Edge { a, b, pa, pb } = data.edges[i as usize];
-        if !corners.contains(&key(pb)) {
+        let Edge { a, b, pa, pb } = data.line(data.edges[i as usize]);
+        if !corners.contains(&b) {
             continue;
         }
         let (mut ca, mut cb) = (mvp * Vec3::from(pa).extend(1.0), mvp * Vec3::from(pb).extend(1.0));

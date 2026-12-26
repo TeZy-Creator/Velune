@@ -62,6 +62,7 @@ pub async fn start(app: Arc<App>, port: Option<u16>) -> Result<Started> {
         .route("/api/{method}", post(api))
         .route("/mesh/{key}", get(mesh))
         .route("/image/{id}", get(picture))
+        .route("/texture/{name}", get(texture))
         .route("/clip", get(clip))
         .route("/events", get(events))
         .route("/render", post(render))
@@ -140,6 +141,24 @@ async fn clip(State(app): State<Arc<App>>) -> Response {
     match blocking(move || app.clip()).await {
         Ok(b) => ([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response(),
         Err(e) => answer(Err(e)),
+    }
+}
+
+/// Built-in textures are made here, on all cores, and once per run; the browser would need many times longer.
+async fn texture(Path(name): Path<String>) -> Response {
+    static MADE: std::sync::Mutex<Vec<(String, Bytes)>> = std::sync::Mutex::new(vec![]);
+    let find = |n: &str| MADE.lock().unwrap().iter().find(|t| t.0 == n).map(|t| t.1.clone());
+    let made = match find(&name) {
+        Some(t) => Some(t),
+        None => blocking(move || {
+            let t = forma_texture::generate(&name).map(Bytes::from);
+            MADE.lock().unwrap().extend(t.clone().map(|t| (name, t)));
+            Ok(t)
+        }).await.ok().flatten(),
+    };
+    match made {
+        Some(t) => ([(header::CONTENT_TYPE, "application/octet-stream")], t).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

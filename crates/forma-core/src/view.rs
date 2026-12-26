@@ -138,7 +138,8 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
         bail!("{count} frames are too many to play; shorten the timeline or lower fps");
     }
     let moving = anim::moving_shapes(doc);
-    let ids: Vec<&String> = doc.objects.keys().collect();
+    let active = anim::moving(doc, &moving);
+    let all: Vec<&String> = doc.objects.keys().collect();
     let still: HashMap<String, (u64, Arc<Mesh>)> = {
         let pass = ev.pass(doc)?;
         let fixed = doc.objects.iter().filter(|(id, o)| matches!(o.kind, Kind::Mesh { .. }) && !moving.contains(*id));
@@ -146,12 +147,14 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
     };
     let lit: Vec<&str> = line.tracks.keys().filter_map(|k| k.strip_prefix("material:")?.split_once('.')).map(|(m, _)| m).collect();
 
-    let sample = |f: usize| -> Result<(Frame, Shapes, Vec<(String, Value)>)> {
-        let now = anim::at(doc, ev, f as f64 / line.fps as f64)?;
-        let pass = ev.pass(&now)?;
+    // The first frame looks at everything, the others only at what can move.
+    let sample = |player: &mut anim::Player, f: usize, ids: &[&String]| -> Result<(Frame, Shapes, Vec<(String, Value)>)> {
+        player.go(ev, f as f64 / line.fps as f64)?;
+        let now = &player.doc;
+        let pass = ev.pass(now)?;
         pass.know(&still);
         let (mut parts, mut shapes, mut slots) = (vec![], Shapes::new(), vec![]);
-        for id in &ids {
+        for id in ids {
             let o = &now.objects[*id];
             let mut part = Part { matrix: cols(pass.world(id)?), shown: now.shown(id), shape: None, bones: vec![], props: Value::Null };
             match &o.kind {
@@ -175,19 +178,23 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
             parts.push(part);
         }
         let materials = lit.iter().map(|m| Ok((m.to_string(), serde_json::to_value(&now.materials[*m])?))).collect::<Result<_>>()?;
-        Ok((Frame { parts, sun: sun(&now)?, environment: environment(&now)?, materials }, shapes, slots))
+        Ok((Frame { parts, sun: sun(now)?, environment: environment(now)?, materials }, shapes, slots))
     };
 
+    let mut start = anim::Player::new(doc);
+    let (whole, first_shapes, first_slots) = sample(&mut start, 0, &all)?;
+    let ids: Vec<&String> = all.iter().copied().filter(|id| active.contains(*id)).collect();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(count);
     let work = || {
         let (mut frames, mut shapes, mut slots) = (vec![], Shapes::new(), HashMap::new());
+        let mut player = anim::Player::new(doc);
         loop {
             let f = next.fetch_add(1, Ordering::Relaxed);
             if f >= count {
                 return Ok((frames, shapes, slots));
             }
-            let (frame, s, l) = sample(f)?;
+            let (frame, s, l) = sample(&mut player, f, &ids)?;
             frames.push((f, frame));
             shapes.extend(s);
             slots.extend(l);
@@ -200,7 +207,7 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
         let all: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
         all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("baking failed")))).collect()
     });
-    let (mut frames, mut shapes, mut slots) = (vec![], Shapes::new(), HashMap::new());
+    let (mut frames, mut shapes, mut slots) = (vec![], first_shapes, first_slots.into_iter().collect::<HashMap<_, _>>());
     for r in results {
         let (f, s, l) = r?;
         frames.extend(f);
@@ -234,9 +241,27 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
     let dark = json!({"kind": "sun", "intensity": 0.0});
     lights.push(first.sun.clone().unwrap_or(dark.clone()));
     let suns: Value = suns.as_array().map_or(Value::Null, |a| a.iter().map(|s| if s.is_null() { dark.clone() } else { s.clone() }).collect());
-    for (i, id) in ids.iter().enumerate() {
+    // Things that stay as they are have the same shape in the clip, only without series.
+    let place: HashMap<&String, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    for (id, part) in all.iter().zip(&whole.parts) {
         let o = &doc.objects[*id];
-        let part = &first.parts[i];
+        let Some(&i) = place.get(*id) else {
+            match &o.kind {
+                Kind::Mesh { .. } if part.shown => {
+                    let looks: Vec<&Value> = part.shape.iter().filter_map(|k| slots.get(&format!("{id} {k}"))).collect();
+                    objects.push(json!({"id": id, "matrix": part.matrix, "bones": part.bones, "path": null, "bone_paths": vec![Value::Null; part.bones.len()],
+                                        "shown": null, "visible": true, "shapes": looks, "picks": null}));
+                }
+                Kind::Light(l) => {
+                    let mut v = json!({"id": id, "kind": l.light, "matrix": part.matrix});
+                    v.as_object_mut().unwrap().extend(part.props.as_object().unwrap().clone());
+                    lights.push(v);
+                }
+                Kind::Camera(_) => cameras.push(json!({"id": id, "matrix": part.matrix, "camera": part.props, "path": null, "props": null})),
+                _ => {}
+            }
+            continue;
+        };
         let props = || series(frames.iter().map(|f| f.parts[i].props.clone()).collect());
         match &o.kind {
             Kind::Mesh { .. } if frames.iter().any(|f| f.parts[i].shown) => {

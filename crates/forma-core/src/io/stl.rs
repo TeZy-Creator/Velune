@@ -48,7 +48,7 @@ pub fn import(b: &[u8]) -> Result<Imported> {
         bail!("the STL file has no triangles");
     }
     let attr = Default::default();
-    let mut m = Mesh { pos: pts.iter().map(|p| p.as_dvec3() / 1000.0).collect(), faces: vec![] };
+    let mut m = Mesh { pos: pts.iter().map(|p| p.as_dvec3() / 1000.0).collect(), ..Default::default() };
     for i in 0..pts.len() as u32 / 3 {
         m.face([3 * i, 3 * i + 1, 3 * i + 2], &attr);
     }

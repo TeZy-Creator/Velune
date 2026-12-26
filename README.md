@@ -2,7 +2,7 @@
 
 3D modeling and animation where people and AI agents work on the same project, with the same tools, at the same time.
 
-> **Early beta (0.2.0).** It works and is tested, but expect rough edges, and changes to the file format between versions.
+> **Early beta (0.3.0).** It works and is tested, but expect rough edges, and changes to the file format between versions.
 > Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 > [Léeme en español](README.es.md)
 
@@ -59,12 +59,29 @@ While the timeline is open, every change of a value is recorded at its time.
 
 Drag a label to change its number. Click a mark in the history bar to go back to it.
 
+## Speed
+
+Milliseconds on a 4-core desktop from 2015 (`cargo run --release -p forma-core --example perf`):
+
+| | 0.2.0 | 0.3.0 |
+|---|--:|--:|
+| 30 holes cut one after the other | 3977 | 43 |
+| 100 holes in a plate | 255 | 111 |
+| Organic shape of 8 volumes | 584 | 47 |
+| Sculpting, 50 strokes on 131,000 faces | 468 | 55 |
+| A mesh of 131,000 faces for the screen | 319 | 39 |
+| Checking a scene of 1000 objects | 945 | 13 |
+| Moving one of 1000 objects | 13 | 2 |
+| Preparing 4 s of animation, 1000 objects | 286 | 37 |
+
 ## Not there yet
 
 No sound in videos, no physics or inverse kinematics, no UV editing, no STEP. Importing a GLB drops its textures and animations.
 Animated GLB holds movement and bones, not changing colours, light or text (video does).
 
 How it works and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer.
 
 Text uses Roboto Bold (Apache-2.0). Booleans use manifold-rust (Apache-2.0). Video uses OpenH264 (BSD-2-Clause), built from
 source: H.264 is patented in some countries, so check that before you sell FORMA itself.

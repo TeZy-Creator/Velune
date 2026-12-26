@@ -397,6 +397,11 @@ impl Environment {
 }
 
 impl Document {
+    /// Equality that stops at shared objects.
+    pub fn same(&self, other: &Document) -> bool {
+        self.diff(other).is_empty()
+    }
+
     pub fn object(&self, id: &str) -> Result<&Arc<Object>> {
         self.objects.get(id).ok_or_else(|| {
             let ids: Vec<_> = self.objects.keys().take(40).map(String::as_str).collect();
@@ -437,14 +442,38 @@ impl Document {
 
     /// What differs between two documents, as "object:id", "material:id", "param:name", "animation:target", "timeline", "environment".
     pub fn diff(&self, other: &Document) -> BTreeSet<String> {
-        fn keys<V: PartialEq>(kind: &str, a: &BTreeMap<String, V>, b: &BTreeMap<String, V>) -> Vec<String> {
-            let all: BTreeSet<_> = a.keys().chain(b.keys()).collect();
-            all.into_iter().filter(|k| a.get(*k) != b.get(*k)).map(|k| format!("{kind}:{k}")).collect()
+        /// Walks both sorted maps together; nothing is copied for what is the same.
+        fn keys<V>(kind: &str, a: &BTreeMap<String, V>, b: &BTreeMap<String, V>, same: impl Fn(&V, &V) -> bool, out: &mut BTreeSet<String>) {
+            let (mut x, mut y) = (a.iter().peekable(), b.iter().peekable());
+            loop {
+                let (k, equal) = match (x.peek(), y.peek()) {
+                    (None, None) => return,
+                    (Some(p), Some(q)) if p.0 == q.0 => {
+                        let r = (p.0, same(p.1, q.1));
+                        (x.next(), y.next());
+                        r
+                    }
+                    (Some(p), q) if q.is_none_or(|q| p.0 < q.0) => {
+                        let k = p.0;
+                        x.next();
+                        (k, false)
+                    }
+                    _ => (y.next().unwrap().0, false),
+                };
+                if !equal {
+                    out.insert(format!("{kind}:{k}"));
+                }
+            }
         }
-        let mut out: BTreeSet<String> = keys("object", &self.objects, &other.objects).into_iter().collect();
-        out.extend(keys("material", &self.materials, &other.materials));
-        out.extend(keys("param", &self.params, &other.params));
-        out.extend(keys("animation", &self.timeline.tracks, &other.timeline.tracks));
+        // Untouched objects are shared between documents, so most comparisons end at the pointer.
+        fn shared<T: PartialEq>(a: &Arc<T>, b: &Arc<T>) -> bool {
+            Arc::ptr_eq(a, b) || a == b
+        }
+        let mut out = BTreeSet::new();
+        keys("object", &self.objects, &other.objects, shared, &mut out);
+        keys("material", &self.materials, &other.materials, |a, b| a == b, &mut out);
+        keys("param", &self.params, &other.params, |a, b| a == b, &mut out);
+        keys("animation", &self.timeline.tracks, &other.timeline.tracks, shared, &mut out);
         let line = |d: &Document| (d.timeline.duration, d.timeline.fps, d.timeline.looped);
         if line(self) != line(other) {
             out.insert("timeline".into());

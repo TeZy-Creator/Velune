@@ -145,6 +145,15 @@ impl Textures {
         false
     }
 
+    /// A built-in pattern made elsewhere.
+    pub fn set_pattern(&mut self, name: &str, data: &[u8]) -> bool {
+        let ok = forma_texture::NAMES.contains(&name) && data.len() == (N * N * 4) as usize;
+        if ok && self.patterns.layer(name).is_none() {
+            self.patterns.put(name, data.to_vec());
+        }
+        ok
+    }
+
     /// `(is image, layer)` of a material's texture name, generating the pattern if needed.
     pub fn find(&mut self, name: &str) -> Option<(bool, u32)> {
         if let Some(id) = name.strip_prefix("image:") {

@@ -1,6 +1,7 @@
 //! Geometry engine: one function per `Op`, all deterministic and panic-free on user input.
 mod bevel;
 mod combine;
+mod contact;
 mod generate;
 mod modify;
 mod organic;
@@ -9,7 +10,8 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-pub use combine::to_manifold;
+pub use combine::{boolean, to_manifold};
+pub use contact::apart_from_itself;
 use crate::mesh::{Attr, Mesh};
 use crate::op::{Op, V3};
 use crate::select::Select;
@@ -82,7 +84,7 @@ pub fn run(op: &Op, node: &str, inputs: &[Arc<Mesh>]) -> Result<Mesh> {
     if !inputs.is_empty() && inputs.iter().all(|m| m.pos.is_empty()) {
         return Ok(Mesh::default());
     }
-    let m = match op {
+    let mut m = match op {
         Op::Box { size, segments } => generate::cuboid(node, *size, *segments)?,
         Op::Sphere { radius, segments, rings } => generate::sphere(node, *radius, *segments, *rings)?,
         Op::Cylinder { radius, height, top_radius, segments } => {
@@ -148,11 +150,22 @@ pub fn run(op: &Op, node: &str, inputs: &[Arc<Mesh>]) -> Result<Mesh> {
         Op::Triangulate {} => modify::triangulate(&inputs[0])?,
         Op::Tag { select, name } => modify::tag(node, &inputs[0], select, name)?,
         Op::Paint { select, material } => modify::paint(&inputs[0], select, material)?,
-        Op::Boolean { mode } => combine::boolean(node, inputs, *mode)?,
+        Op::Boolean { mode } => combine::boolean(&vec![node; inputs.len()], inputs, *mode)?,
         Op::Join {} => combine::join(inputs)?,
     };
     cap(m.faces.len() as f64)?;
     m.check()?;
+    // What is known about the surface. Everything not named here may have broken it.
+    let kept = inputs.iter().all(|i| i.clean) && !inputs.is_empty();
+    m.clean = match op {
+        Op::Box { .. } | Op::Sphere { .. } | Op::Cylinder { .. } | Op::Hull { .. } => true,
+        Op::Torus { radius, tube, .. } => tube < radius,
+        Op::Tag { .. } | Op::Paint { .. } | Op::Triangulate {} => kept,
+        Op::Transform { select, scale, .. } => kept && *select == Select::default() && scale.iter().all(|s| s.abs() > 1e-6),
+        // These know themselves: copies that keep apart, booleans of clean solids.
+        Op::Array { .. } | Op::PathArray { .. } | Op::RadialArray { .. } | Op::Scatter { .. } | Op::Join {} | Op::Boolean { .. } => m.clean,
+        _ => false,
+    };
     Ok(m)
 }
 

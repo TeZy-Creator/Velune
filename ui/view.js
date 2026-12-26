@@ -87,21 +87,25 @@ export function look(name) {
 /** Loads missing meshes, then shows the scene. False if a mesh vanished because the document moved on. */
 export async function load(view) {
   const keys = [...new Set(view.objects.map((o) => o.mesh))];
-  const fresh = await Promise.all(keys.filter((k) => !vp.hasMesh(k) || !corners.has(k)).map(async (k) => {
+  const fresh = await Promise.all(keys.filter((k) => !vp.hasMesh(k)).map(async (k) => {
     const r = await get(`/mesh/${k}`);
     return [k, r.ok ? new Uint8Array(await r.arrayBuffer()) : null];
   }));
   if (fresh.some(([, b]) => !b)) return false;
-  fresh.forEach(([k, b]) => { remember(k, b); vp.setMesh(k, b); });
+  fresh.forEach(([k, b]) => vp.setMesh(k, b));
   await loadPictures(view.materials);
   scene = view;
   draw();
   if (S.eye) camera();
   vp.retainMeshes([...keys, ...(clip?.head.meshes ?? [])]);
-  [...corners.keys()].filter((k) => !keys.includes(k)).forEach((k) => corners.delete(k));
   return true;
 }
 async function loadPictures(materials) {
+  const patterns = new Set(Object.values(materials).map((m) => m.texture).filter((t) => t && !t.startsWith("image:") && !pictures.has(t)));
+  await Promise.all([...patterns].map(async (t) => {
+    const r = await get(`/texture/${t}`);
+    if (r.ok && vp.setPattern(t, new Uint8Array(await r.arrayBuffer()))) pictures.add(t);
+  }));
   for (const m of Object.values(materials)) {
     const id = m.texture?.startsWith("image:") && m.texture.slice(6);
     if (!id || pictures.has(id)) continue;
@@ -347,21 +351,10 @@ async function click(e) {
   return setPart(verts.length ? { select: { verts }, verts, points: points(p.object, verts) } : null);
 }
 
-/** Corner positions by vertex id, read from the edge list the renderer already has. */
-const corners = new Map();
+/** Corner positions of vertices, from the renderer. */
 function points(id, verts) {
-  const key = scene.objects.find((o) => o.id === id).mesh;
-  const all = corners.get(key);
-  return verts.map((v) => all?.get(v)).filter(Boolean);
-}
-export function remember(key, bytes) {
-  const d = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), n = d.getUint32(4, true), ix = d.getUint32(8, true), g = d.getUint32(12, true), count = d.getUint32(16, true);
-  const map = new Map(), at = (o) => [0, 4, 8].map((k) => d.getFloat32(o + k, true));
-  for (let i = 0, o = 20 + n * 16 + ix * 4 + (ix / 3) * 4 + g * 12; i < count; i++, o += 32) {
-    map.set(d.getUint32(o, true), at(o + 8));
-    map.set(d.getUint32(o + 4, true), at(o + 20));
-  }
-  corners.set(key, map);
+  const p = vp.corners(scene.objects.find((o) => o.id === id).mesh, new Uint32Array(verts));
+  return Array.from({ length: p.length / 3 }, (_, i) => [...p.subarray(3 * i, 3 * i + 3)]);
 }
 
 // ---- gizmo -------------------------------------------------------------------------------------

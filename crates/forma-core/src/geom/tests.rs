@@ -1,6 +1,6 @@
-use super::run;
+use super::{apart_from_itself, boolean, generate, organic, run, to_manifold};
 use crate::mesh::Mesh;
-use crate::op::Op;
+use crate::op::{BoolMode, Op};
 use glam::DVec3;
 use serde_json::{Value, json};
 use std::f64::consts::PI;
@@ -681,4 +681,64 @@ fn lattice_remesh_and_fuse() {
         assert!(!crate::geom::to_manifold(&fused).unwrap().has_self_intersections());
         assert!(tagged(&fused, "n.top") == tagged(&two, "n.top"));
     }
+}
+
+/// The quick proof may say "I do not know", but never "clean" about something the exact test finds crossed.
+#[test]
+fn quick_contact_proof_is_never_wrong() {
+    let at = |m: Mesh, v: DVec3, turn: f64| {
+        let mut m = m;
+        m.transform(&glam::DAffine3::from_scale_rotation_translation(DVec3::ONE, crate::doc::euler(DVec3::new(turn, turn * 0.7, 3.0)), v));
+        m
+    };
+    let shape = |k: usize| match k % 4 {
+        0 => generate::cuboid("n", [1.0; 3], [2, 2, 2]).unwrap(),
+        1 => generate::sphere("n", 0.6, 16, 9).unwrap(),
+        2 => generate::cylinder("n", 0.4, 1.2, None, 12).unwrap(),
+        _ => generate::torus("n", 0.5, 0.2, 16, 8).unwrap(),
+    };
+    let (mut proven, mut crossed) = (0, 0);
+    for i in 0..60 {
+        let far = [0.0, 0.3, 0.5, 0.9, 1.0, 1.6][i % 6];
+        let a = at(shape(i), DVec3::ZERO, 0.0);
+        let b = at(shape(i / 4 + 1), DVec3::new(far, far * 0.31, 0.0), if i % 5 == 0 { 0.0 } else { i as f64 * 7.3 });
+        let mut m = a;
+        m.append(&b);
+        let quick = apart_from_itself(&m);
+        let exact = !to_manifold(&m).unwrap().has_self_intersections();
+        assert!(!quick || exact, "case {i}: said clean, but it is crossed");
+        proven += quick as u32;
+        crossed += !exact as u32;
+        // Folding a surface over itself.
+        let bent = organic::deform(&shape(i), crate::op::Deform::Bend, crate::op::Axis::X, 60.0 * i as f64).unwrap();
+        assert!(!apart_from_itself(&bent) || !to_manifold(&bent).unwrap().has_self_intersections(), "bend {i}");
+    }
+    assert!(proven >= 10 && crossed >= 30, "{proven} proven, {crossed} crossed");
+    for k in 0..4 {
+        assert!(apart_from_itself(&shape(k)), "a plain shape {k} is proven at once");
+    }
+}
+
+/// A chain of cuts is made in one go; it has to give the solid that one cut after the other gives.
+#[test]
+fn cuts_in_one_go_equal_cuts_one_by_one() {
+    let plate = Arc::new(Mesh { clean: true, ..generate::cuboid("p", [4.0, 2.0, 0.5], [1, 1, 1]).unwrap() });
+    let tool = |i: usize| {
+        let mut m = generate::cylinder("t", 0.3, 2.0, None, 20).unwrap();
+        m.transform(&glam::DAffine3::from_translation(DVec3::new(i as f64 * 0.45 - 1.4, 0.1, 0.0)));
+        m.clean = true;
+        Arc::new(m)
+    };
+    let tools: Vec<_> = (0..7).map(tool).collect(); // neighbours overlap
+    let mut step = plate.clone();
+    for (i, t) in tools.iter().enumerate() {
+        step = Arc::new(boolean(&["x", &format!("c{i}")], &[step, t.clone()], BoolMode::Difference).unwrap());
+    }
+    let names: Vec<String> = std::iter::once("x".to_string()).chain((0..7).map(|i| format!("c{i}"))).collect();
+    let all: Vec<_> = std::iter::once(plate).chain(tools).collect();
+    let once = boolean(&names.iter().map(|n| &n[..]).collect::<Vec<_>>(), &all, BoolMode::Difference).unwrap();
+    assert!((once.volume() - step.volume()).abs() < 1e-9 && (once.area() - step.area()).abs() < 1e-9);
+    let tags = |m: &Mesh| m.faces.iter().flat_map(|f| f.attr.tags.clone()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(tags(&once), tags(&step));
+    assert!(once.is_closed() && !to_manifold(&once).unwrap().has_self_intersections());
 }

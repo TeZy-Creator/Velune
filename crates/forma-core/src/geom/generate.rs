@@ -1,4 +1,5 @@
 use super::*;
+use rayon::prelude::*;
 use crate::mesh::triangulate_2d;
 use crate::op::V2;
 use std::f64::consts::TAU;
@@ -118,15 +119,16 @@ pub fn plane(node: &str, size: V2, segments: [u32; 2]) -> Result<Mesh> {
 }
 
 /// Grid facing +Z, row-major with (a+1) vertices per row.
-pub(super) fn grid(size: DVec2, a: usize, b: usize, attr: &Arc<Attr>, z: impl Fn(DVec2) -> f64) -> Mesh {
-    let mut m = Mesh::default();
-    for j in 0..=b {
-        for i in 0..=a {
-            let p = (DVec2::new(i as f64 / a as f64, j as f64 / b as f64) - 0.5) * size;
-            m.vert(p.extend(z(p)));
-        }
-    }
+pub(super) fn grid(size: DVec2, a: usize, b: usize, attr: &Arc<Attr>, z: impl Fn(DVec2) -> f64 + Sync) -> Mesh {
     let w = (a + 1) as u32;
+    let mut m = Mesh { pos: vec![DVec3::ZERO; (a + 1) * (b + 1)], ..Default::default() };
+    m.pos.par_chunks_mut(a + 1).with_min_len(1024 / (a + 1) + 1).enumerate().for_each(|(j, row)| {
+        for (i, v) in row.iter_mut().enumerate() {
+            let p = (DVec2::new(i as f64 / a as f64, j as f64 / b as f64) - 0.5) * size;
+            *v = p.extend(z(p));
+        }
+    });
+    m.faces.reserve(a * b);
     for j in 0..b as u32 {
         for i in 0..a as u32 {
             let v = j * w + i;

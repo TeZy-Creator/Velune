@@ -9,7 +9,7 @@ use glam::DVec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -342,37 +342,63 @@ fn set(doc: &mut Document, target: &str, v: Value) -> Result<()> {
 
 /// The document at a moment, without tracks.
 pub fn at(doc: &Document, ev: &Evaluator, t: f64) -> Result<Document> {
-    let mut out = doc.clone();
-    let tracks = std::mem::take(&mut out.timeline.tracks);
-    out.params.entry("t".into()).or_insert(json!(t));
-    let what = |k: &str| format!("animation of {k} at {t:.2} s");
-    let mut params = expr::eval_params(&out.params)?;
-    let (first, rest): (Vec<_>, Vec<_>) = tracks.iter().partition(|(k, _)| k.starts_with("param:"));
-    for (k, track) in &first {
-        track.at(t, &params).and_then(|v| set(&mut out, k, v)).with_context(|| what(k))?;
-    }
-    if !first.is_empty() {
-        params = expr::eval_params(&out.params)?;
-    }
-    let mut aims = vec![];
-    for (k, track) in rest {
-        let v = track.at(t, &params).with_context(|| what(k))?;
-        match k.strip_suffix(".look_at") {
-            Some(id) => aims.push((id, v)),
-            None => set(&mut out, k, v).with_context(|| what(k))?,
-        }
-    }
-    for (id, v) in aims {
-        let goal = match &v {
-            Value::String(o) => {
-                let anchor = crate::doc::Anchor { object: Some(o.clone()), at: "center".into(), point: None };
-                ev.pass(&out)?.anchor(&anchor)?.to_array()
-            }
-            v => serde_json::from_value(v.clone()).context("look_at needs a point [x, y, z] or the id of an object")?,
+    let mut p = Player::new(doc);
+    p.go(ev, t)?;
+    Ok(p.doc)
+}
+
+/// Goes from moment to moment on one copy of the document: every track writes its value every time.
+pub struct Player {
+    pub doc: Document,
+    tracks: BTreeMap<String, Arc<Track>>,
+    /// Whether the project has a parameter of its own called t.
+    own: bool,
+}
+
+impl Player {
+    pub fn new(doc: &Document) -> Player {
+        let line = Timeline { tracks: BTreeMap::new(), ..doc.timeline.clone() };
+        let copy = Document {
+            params: doc.params.clone(), materials: doc.materials.clone(), environment: doc.environment.clone(), objects: doc.objects.clone(), timeline: line,
         };
-        command::aim(&mut out, ev, id, goal).with_context(|| what(id))?;
+        Player { doc: copy, tracks: doc.timeline.tracks.clone(), own: doc.params.contains_key("t") }
     }
-    Ok(out)
+
+    pub fn go(&mut self, ev: &Evaluator, t: f64) -> Result<()> {
+        let Player { doc: out, tracks, own } = self;
+        if !*own {
+            out.params.insert("t".into(), json!(t));
+        }
+        let what = |k: &str| format!("animation of {k} at {t:.2} s");
+        let mut params = expr::eval_params(&out.params)?;
+        let mut any = false;
+        for (k, track) in tracks.iter().filter(|(k, _)| k.starts_with("param:")) {
+            track.at(t, &params).and_then(|v| set(out, k, v)).with_context(|| what(k))?;
+            any = true;
+        }
+        if any {
+            params = expr::eval_params(&out.params)?;
+        }
+        let mut aims = vec![];
+        for (k, track) in tracks.iter().filter(|(k, _)| !k.starts_with("param:")) {
+            let v = track.at(t, &params).with_context(|| what(k))?;
+            match k.strip_suffix(".look_at") {
+                Some(id) => aims.push((id, v)),
+                None => set(out, k, v).with_context(|| what(k))?,
+            }
+        }
+        for (id, v) in aims {
+            let goal = match &v {
+                Value::String(o) => {
+                    let anchor = crate::doc::Anchor { object: Some(o.clone()), at: "center".into(), point: None };
+                    ev.pass(out)?.anchor(&anchor)?.to_array()
+                }
+                v => serde_json::from_value(v.clone()).context("look_at needs a point [x, y, z] or the id of an object")?,
+            };
+            command::aim(out, ev, id, goal).with_context(|| what(id))?;
+        }
+        Ok(())
+    }
 }
 
 /// Tries new tracks at their keys, so that mistakes are refused now and not while playing.
@@ -686,24 +712,66 @@ pub fn motion(doc: &mut Document, ev: &Evaluator, id: &str, m: &Move) -> Result<
 
 // ---- what moves -------------------------------------------------------------------------------
 
-/// Mesh objects whose geometry may change over time. All others are computed once.
-pub fn moving_shapes(doc: &Document) -> std::collections::HashSet<String> {
-    let tracks = &doc.timeline.tracks;
-    let mut names: std::collections::HashSet<&str> = tracks.keys().filter_map(|k| k.strip_prefix("param:")).chain(["t"]).collect();
-    let mentions = |text: &str, names: &std::collections::HashSet<&str>| {
-        text.contains('=') && text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| names.contains(w))
+/// Objects that may stand, look or be shown differently over time. All others are looked at once.
+pub fn moving(doc: &Document, shapes: &HashSet<String>) -> HashSet<String> {
+    let names = moving_names(doc);
+    let mut out: HashSet<String> = doc.timeline.tracks.keys().filter_map(|k| owner(k)).map(String::from).chain(shapes.iter().cloned()).collect();
+    let timed = |n: &Num| matches!(n, Num::Expr(e) if mentions(e, &names));
+    let own = |o: &Object| {
+        let t = &o.transform;
+        t.position.iter().chain(&t.rotation).chain(&t.scale).chain(o.attach.iter().flat_map(|a| &a.offset)).any(timed)
     };
+    out.extend(doc.objects.iter().filter(|(_, o)| own(o)).map(|(k, _)| k.clone()));
+    // What hangs on something moving moves; a group's box follows everything in it.
+    let mut holders: std::collections::HashMap<&str, Vec<&String>> = Default::default();
+    for (id, o) in &doc.objects {
+        let to = o.attach.as_ref().and_then(|a| a.to.object.as_ref());
+        for on in o.parent.iter().chain(to).chain(o.rig.iter().map(|b| &b.id)) {
+            holders.entry(on).or_default().push(id);
+        }
+        if let Some(to) = to.and_then(|t| doc.objects.get_key_value(t)).filter(|t| matches!(t.1.kind, Kind::Group)) {
+            for below in doc.subtree(to.0) {
+                if let Some((k, _)) = doc.objects.get_key_value(&below) {
+                    holders.entry(k).or_default().push(id);
+                }
+            }
+        }
+    }
+    let mut todo: Vec<String> = out.iter().cloned().collect();
+    while let Some(id) = todo.pop() {
+        for h in holders.get(id.as_str()).into_iter().flatten() {
+            if out.insert((*h).clone()) {
+                todo.push((*h).clone());
+            }
+        }
+    }
+    out
+}
+
+fn mentions(text: &str, names: &HashSet<&str>) -> bool {
+    text.contains(['=', '{']) && text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| names.contains(w))
+}
+
+/// The time and all parameters that change with it.
+fn moving_names(doc: &Document) -> HashSet<&str> {
+    let mut names: HashSet<&str> = doc.timeline.tracks.keys().filter_map(|k| k.strip_prefix("param:")).chain(["t"]).collect();
     loop {
         let more: Vec<&str> = doc.params.iter()
             .filter(|(k, v)| !names.contains(k.as_str()) && v.as_str().is_some_and(|v| mentions(&format!("={v}"), &names)))
             .map(|(k, _)| k.as_str())
             .collect();
         if more.is_empty() {
-            break;
+            return names;
         }
         names.extend(more);
     }
-    let mut out: std::collections::HashSet<String> = tracks
+}
+
+/// Mesh objects whose geometry may change over time. All others are computed once.
+pub fn moving_shapes(doc: &Document) -> HashSet<String> {
+    let tracks = &doc.timeline.tracks;
+    let names = moving_names(doc);
+    let mut out: HashSet<String> = tracks
         .keys()
         .filter_map(|k| match place(k).ok()?.0 {
             Place::Node(o, ..) => Some(o.to_string()),

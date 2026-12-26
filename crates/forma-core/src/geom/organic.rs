@@ -1,10 +1,12 @@
 use super::generate::grid;
 use super::*;
+use glam::DMat3;
 use crate::doc::euler;
-use crate::mesh::{edge, ring};
+use crate::mesh::{CHUNK, Lists};
 use crate::op::{Axis, Blob, Brush, Deform, Stroke, V2};
 use crate::select::Select;
 use manifold_rust::linalg::Vec3;
+use rayon::prelude::*;
 
 // ---- noise ----------------------------------------------------------------------------------
 
@@ -102,7 +104,40 @@ struct Shape {
     subtract: bool,
     lo: DVec3,
     hi: DVec3,
-    sdf: std::boxed::Box<dyn Fn(DVec3) -> f64 + Sync>,
+    form: Form,
+}
+
+/// Prepared so that a point costs a few multiplications: a blob asks for millions of them.
+enum Form {
+    /// Middle, turn (if any), 1 / radii, 1 / radii², smallest radius.
+    Ellipsoid(DVec3, Option<DMat3>, DVec3, DVec3, f64),
+    /// End, way to the other end, 1 / length², radius, how the radius changes.
+    Capsule(DVec3, DVec3, f64, f64, f64),
+    /// Middle, turn, half size without the rounding, rounding.
+    Box(DVec3, Option<DMat3>, DVec3, f64),
+}
+
+impl Shape {
+    #[inline(always)]
+    fn sdf(&self, p: DVec3) -> f64 {
+        let local = |c: DVec3, turn: &Option<DMat3>| turn.map_or(p - c, |t| t * (p - c));
+        match &self.form {
+            Form::Ellipsoid(c, turn, r, r2, least) => {
+                let q = local(*c, turn);
+                let (k0, k1) = ((q * *r).length(), (q * *r2).length());
+                if k1 < 1e-12 { -least } else { k0 * (k0 - 1.0) / k1 }
+            }
+            Form::Capsule(a, ab, len, ra, grow) => {
+                let q = p - *a;
+                let h = (q.dot(*ab) * len).clamp(0.0, 1.0);
+                (q - *ab * h).length() - (ra + grow * h)
+            }
+            Form::Box(c, turn, half, round) => {
+                let q = local(*c, turn).abs() - *half;
+                q.max(DVec3::ZERO).length() + q.max_element().min(0.0) - round
+            }
+        }
+    }
 }
 
 fn shape(b: &Blob) -> Result<Shape> {
@@ -112,50 +147,40 @@ fn shape(b: &Blob) -> Result<Shape> {
         }
         Ok(v.into())
     };
+    let turn = |r: V3| -> Result<Option<DMat3>> {
+        let r = vec3(r, "rotate")?;
+        Ok((r != DVec3::ZERO).then(|| DMat3::from_quat(euler(r).inverse())))
+    };
     Ok(match *b {
         Blob::Ellipsoid { center, radii, rotate, subtract } => {
             let (c, r) = (vec3(center, "center")?, positive3(radii, "radii")?);
-            let inv = euler(vec3(rotate, "rotate")?).inverse();
             let reach = DVec3::splat(r.max_element());
-            let sdf = move |p: DVec3| {
-                let q = inv * (p - c);
-                let (k0, k1) = ((q / r).length(), (q / (r * r)).length());
-                if k1 < 1e-12 { -r.min_element() } else { k0 * (k0 - 1.0) / k1 }
-            };
-            Shape { subtract, lo: c - reach, hi: c + reach, sdf: std::boxed::Box::new(sdf) }
+            Shape { subtract, lo: c - reach, hi: c + reach, form: Form::Ellipsoid(c, turn(rotate)?, 1.0 / r, 1.0 / (r * r), r.min_element()) }
         }
         Blob::Capsule { a, b, ra, rb, subtract } => {
             let (a, b) = (vec3(a, "a")?, vec3(b, "b")?);
             positive(ra, "ra")?;
             positive(rb, "rb")?;
             let ab = b - a;
-            let len = ab.length_squared().max(1e-300);
-            let sdf = move |p: DVec3| {
-                let h = ((p - a).dot(ab) / len).clamp(0.0, 1.0);
-                p.distance(a + ab * h) - (ra + (rb - ra) * h)
-            };
-            Shape { subtract, lo: (a - ra).min(b - rb), hi: (a + ra).max(b + rb), sdf: std::boxed::Box::new(sdf) }
+            let form = Form::Capsule(a, ab, 1.0 / ab.length_squared().max(1e-300), ra, rb - ra);
+            Shape { subtract, lo: (a - ra).min(b - rb), hi: (a + ra).max(b + rb), form }
         }
         Blob::Box { center, size, round, rotate, subtract } => {
             let (c, half) = (vec3(center, "center")?, positive3(size, "size")? / 2.0);
             let round = finite(round, "round")?.clamp(0.0, half.min_element());
-            let inv = euler(vec3(rotate, "rotate")?).inverse();
             let reach = DVec3::splat(half.length());
-            let sdf = move |p: DVec3| {
-                let q = (inv * (p - c)).abs() - half + round;
-                q.max(DVec3::ZERO).length() + q.max_element().min(0.0) - round
-            };
-            Shape { subtract, lo: c - reach, hi: c + reach, sdf: std::boxed::Box::new(sdf) }
+            Shape { subtract, lo: c - reach, hi: c + reach, form: Form::Box(c, turn(rotate)?, half - round, round) }
         }
     })
 }
 
+#[inline(always)]
 fn smin(a: f64, b: f64, k: f64) -> f64 {
     if k <= 0.0 {
         return a.min(b);
     }
-    let h = (k - (a - b).abs()).max(0.0) / k;
-    a.min(b) - h * h * k / 4.0
+    let h = (k - (a - b).abs()).max(0.0);
+    a.min(b) - h * h / (4.0 * k)
 }
 
 pub fn blob(node: &str, shapes: &[Blob], blend: f64, resolution: u32) -> Result<Mesh> {
@@ -182,7 +207,7 @@ pub fn blob(node: &str, shapes: &[Blob], blend: f64, resolution: u32) -> Result<
     let cell = (hi - lo).max_element() / resolution as f64;
     let sdf = |p: DVec3| {
         list.iter().fold(f64::MAX, |d, s| {
-            let e = (s.sdf)(p);
+            let e = s.sdf(p);
             if s.subtract { -smin(-d, e, blend) } else { smin(d, e, blend) }
         })
     };
@@ -194,14 +219,23 @@ pub fn blob(node: &str, shapes: &[Blob], blend: f64, resolution: u32) -> Result<
     if n.iter().map(|&n| (n + 1) as f64).product::<f64>() > 3e7 {
         bail!("blend is too large for this resolution; lower blend or resolution");
     }
-    let mut field = Vec::with_capacity((n[0] + 1) * (n[1] + 1) * (n[2] + 1));
-    for k in 0..=n[2] {
-        for j in 0..=n[1] {
-            for i in 0..=n[0] {
-                field.push(sdf(lo + DVec3::new(i as f64, j as f64, k as f64) * cell));
+    let w = n[0] + 1;
+    let mut field = vec![f64::MAX; w * (n[1] + 1) * (n[2] + 1)];
+    let reach = blend + 2.0 * cell;
+    field.par_chunks_mut(w).enumerate().for_each(|(row, out)| {
+        let (j, k) = (row % (n[1] + 1), row / (n[1] + 1));
+        let at = |i: usize| lo + DVec3::new(i as f64, j as f64, k as f64) * cell;
+        // Nothing but air where the row misses the boxes of all solid shapes.
+        let y = at(0);
+        let near = list.iter().filter(|s| !s.subtract && y.y >= s.lo.y - reach && y.y <= s.hi.y + reach && y.z >= s.lo.z - reach && y.z <= s.hi.z + reach);
+        let (from, to) = near.fold((f64::MAX, f64::MIN), |(a, b), s| (a.min(s.lo.x), b.max(s.hi.x)));
+        for (i, v) in out.iter_mut().enumerate() {
+            let p = at(i);
+            if p.x >= from - reach && p.x <= to + reach {
+                *v = sdf(p);
             }
         }
-    }
+    });
     // Newton steps towards the surface, inside the cell so neighbouring quads cannot fold over.
     let refine = |mut p: DVec3, min: DVec3, max: DVec3| {
         for _ in 0..2 {
@@ -234,14 +268,15 @@ pub(super) fn surface_nets(
     cell: f64,
     n: [usize; 3],
     attr: &Arc<Attr>,
-    refine: impl Fn(DVec3, DVec3, DVec3) -> DVec3,
+    refine: impl Fn(DVec3, DVec3, DVec3) -> DVec3 + Sync,
 ) -> Result<Mesh> {
     let (w, h) = (n[0] + 1, n[1] + 1);
     let at = |i: usize, j: usize, k: usize| i + w * (j + h * k);
     let point = |i: usize, j: usize, k: usize| lo + DVec3::new(i as f64, j as f64, k as f64) * cell;
     let mut m = Mesh::default();
-    let mut ids: FxMap<usize, u32> = FxMap::default();
-    for k in 0..n[2] {
+    // One slab of cells per task; joined in order, so the result does not depend on the machine.
+    let slab = |k: usize| {
+        let mut out: Vec<(usize, DVec3)> = vec![];
         for j in 0..n[1] {
             for i in 0..n[0] {
                 let neg = |c: usize| field[at(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2))] < 0.0;
@@ -264,36 +299,43 @@ pub(super) fn surface_nets(
                         }
                     }
                 }
-                let p = refine(sum / count as f64, corner[0].0, corner[7].0);
-                ids.insert(at(i, j, k), m.vert(p));
-                cap(m.pos.len() as f64)?;
+                out.push((at(i, j, k), refine(sum / count as f64, corner[0].0, corner[7].0)));
             }
         }
+        out
+    };
+    let slabs: Vec<_> = (0..n[2]).into_par_iter().map(slab).collect();
+    cap(slabs.iter().map(Vec::len).sum::<usize>() as f64)?;
+    let mut ids: Vec<u32> = vec![0; field.len()];
+    for (cell, p) in slabs.into_iter().flatten() {
+        ids[cell] = m.vert(p);
     }
     let stride = [1, w, w * h];
-    for axis in 0..3 {
+    let quads = |axis: usize, k: usize| {
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        for k in 0..=n[2] {
-            for j in 0..=n[1] {
-                for i in 0..=n[0] {
-                    let c = [i, j, k];
-                    if c[axis] == n[axis] || c[u] == 0 || c[v] == 0 || c[u] == n[u] || c[v] == n[v] {
-                        continue;
-                    }
-                    let a = at(i, j, k);
-                    let (va, vb) = (field[a], field[a + stride[axis]]);
-                    if (va < 0.0) == (vb < 0.0) {
-                        continue;
-                    }
-                    let mut q = [a - stride[u] - stride[v], a - stride[v], a, a - stride[u]].map(|c| ids[&c]);
-                    if vb < 0.0 {
-                        q.reverse();
-                    }
-                    m.face(q, attr);
+        let mut out: Vec<[u32; 4]> = vec![];
+        for j in 0..=n[1] {
+            for i in 0..=n[0] {
+                let c = [i, j, k];
+                if c[axis] == n[axis] || c[u] == 0 || c[v] == 0 || c[u] == n[u] || c[v] == n[v] {
+                    continue;
                 }
+                let a = at(i, j, k);
+                let (va, vb) = (field[a], field[a + stride[axis]]);
+                if (va < 0.0) == (vb < 0.0) {
+                    continue;
+                }
+                let mut q = [a - stride[u] - stride[v], a - stride[v], a, a - stride[u]].map(|c| ids[c]);
+                if vb < 0.0 {
+                    q.reverse();
+                }
+                out.push(q);
             }
         }
-    }
+        out
+    };
+    let all: Vec<_> = (0..3 * (n[2] + 1)).into_par_iter().map(|i| quads(i / (n[2] + 1), i % (n[2] + 1))).collect();
+    all.iter().flatten().for_each(|q| m.face(q, attr));
     Ok(m)
 }
 
@@ -341,30 +383,14 @@ pub(super) fn level_set(sdf: &dyn Fn(DVec3) -> f64, lo: DVec3, hi: DVec3, cell: 
 // ---- deformers ------------------------------------------------------------------------------
 
 /// Neighbour lists; boundary vertices only see their boundary neighbours so outlines stay put.
-fn neighbours(m: &Mesh) -> Vec<Vec<u32>> {
-    // Edges in first-seen order with their face count.
-    let mut index: FxMap<(u32, u32), usize> = FxMap::default();
-    let mut edges: Vec<((u32, u32), u32)> = vec![];
-    for f in &m.faces {
-        for (a, b) in ring(&f.v) {
-            let i = *index.entry(edge(a, b)).or_insert_with(|| {
-                edges.push(((a, b), 0));
-                edges.len() - 1
-            });
-            edges[i].1 += 1;
-        }
+fn neighbours(m: &Mesh) -> Lists {
+    let edges = m.edges();
+    let mut border = vec![false; m.pos.len()];
+    for ((a, b), _) in edges.iter().filter(|(_, u)| u.len() == 1) {
+        (border[a as usize], border[b as usize]) = (true, true);
     }
-    let mut all = vec![vec![]; m.pos.len()];
-    let mut border = vec![vec![]; m.pos.len()];
-    for ((a, b), faces) in edges {
-        for (x, y) in [(a, b), (b, a)] {
-            all[x as usize].push(y);
-            if faces == 1 {
-                border[x as usize].push(y);
-            }
-        }
-    }
-    all.into_iter().zip(border).map(|(a, b)| if b.is_empty() { a } else { b }).collect()
+    let both = edges.iter().flat_map(|((a, b), u)| [(a, b, u.len()), (b, a, u.len())]);
+    Lists::new(m.pos.len(), both.filter(|&(v, _, n)| n == 1 || !border[v as usize]).map(|(v, o, _)| (v, o)))
 }
 
 fn average(m: &Mesh, list: &[u32], v: usize) -> DVec3 {
@@ -387,8 +413,9 @@ pub fn smooth(input: &Mesh, select: &Select, iterations: u32, strength: f64) -> 
     let mut m = input.clone();
     for _ in 0..iterations {
         let next: Vec<DVec3> = verts
-            .iter()
-            .map(|&v| m.pos[v as usize].lerp(average(&m, &near[v as usize], v as usize), strength))
+            .par_iter()
+            .with_min_len(CHUNK)
+            .map(|&v| m.pos[v as usize].lerp(average(&m, near.of(v as usize), v as usize), strength))
             .collect();
         for (&v, p) in verts.iter().zip(next) {
             m.pos[v as usize] = p;
@@ -403,10 +430,10 @@ pub fn displace(input: &Mesh, select: &Select, strength: f64, feature: f64, octa
     check_octaves(octaves)?;
     let normals = input.vertex_normals();
     let mut m = input.clone();
-    for v in super::verts(select, input)? {
-        let v = v as usize;
-        m.pos[v] += normals[v] * strength * fbm(input.pos[v] / feature, octaves, seed, false);
-    }
+    let verts = super::verts(select, input)?;
+    let by = |&v: &u32| normals[v as usize] * strength * fbm(input.pos[v as usize] / feature, octaves, seed, false);
+    let moves: Vec<DVec3> = verts.par_iter().with_min_len(1024).map(by).collect();
+    verts.iter().zip(moves).for_each(|(&v, d)| m.pos[v as usize] += d);
     Ok(m)
 }
 
@@ -466,7 +493,9 @@ pub fn sculpt(input: &Mesh, strokes: &[Stroke]) -> Result<Mesh> {
     if strokes.len() > 1000 || strokes.len() as f64 * input.pos.len() as f64 > 2e8 {
         bail!("too many strokes for this mesh; split them into several sculpt nodes (at most 1000)");
     }
-    let near = neighbours(input);
+    let needs = |brushes: &[Brush]| strokes.iter().any(|s| brushes.contains(&s.brush));
+    let near = if needs(&[Brush::Smooth]) { neighbours(input) } else { Lists::new(0, std::iter::empty()) };
+    let around = if needs(&[Brush::Inflate, Brush::Flatten]) { input.around() } else { Lists::new(0, std::iter::empty()) };
     let mut m = input.clone();
     for s in strokes {
         let c = vec3(s.center, "center")?;
@@ -485,12 +514,14 @@ pub fn sculpt(input: &Mesh, strokes: &[Stroke]) -> Result<Mesh> {
                 (r < 1.0).then(|| (i, (1.0 - r * r).powi(2)))
             })
             .collect();
-        let normals = if matches!(s.brush, Brush::Inflate | Brush::Flatten) { m.vertex_normals() } else { vec![] };
+        // Only where the brush is: the rest of the mesh does not matter to it.
+        let normal = |i: usize| around.of(i).iter().map(|&f| m.area_vec(&m.faces[f as usize])).sum::<DVec3>().normalize_or_zero();
+        let normals: Vec<DVec3> = if matches!(s.brush, Brush::Inflate | Brush::Flatten) { hit.iter().map(|h| normal(h.0)).collect() } else { vec![] };
         let (mut o, mut n, mut w) = (DVec3::ZERO, DVec3::ZERO, 0.0);
         if s.brush == Brush::Flatten {
-            for &(i, f) in &hit {
+            for (&(i, f), normal) in hit.iter().zip(&normals) {
                 o += m.pos[i] * f;
-                n += normals[i] * f;
+                n += *normal * f;
                 w += f;
             }
             o /= w.max(1e-300);
@@ -498,12 +529,13 @@ pub fn sculpt(input: &Mesh, strokes: &[Stroke]) -> Result<Mesh> {
         }
         let moved: Vec<DVec3> = hit
             .iter()
-            .map(|&(i, f)| {
+            .enumerate()
+            .map(|(k, &(i, f))| {
                 let p = m.pos[i];
                 match s.brush {
                     Brush::Grab => p + offset * f,
-                    Brush::Inflate => p + normals[i] * s.strength * f,
-                    Brush::Smooth => p.lerp(average(&m, &near[i], i), s.strength * f),
+                    Brush::Inflate => p + normals[k] * s.strength * f,
+                    Brush::Smooth => p.lerp(average(&m, near.of(i), i), s.strength * f),
                     Brush::Flatten => p - n * (p - o).dot(n) * s.strength * f,
                     Brush::Pinch => p.lerp(c, s.strength * f),
                 }

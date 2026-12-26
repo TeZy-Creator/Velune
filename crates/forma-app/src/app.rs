@@ -55,7 +55,7 @@ impl App {
         // Heavy geometry is computed here, outside the lock; the real run then finds it in the cache.
         let plan = self.session().plan(method, &params);
         if let Some(p) = plan {
-            rehearse(p);
+            rehearse(p, actor);
         }
         let (out, rev) = {
             let mut s = self.session();
@@ -112,7 +112,7 @@ impl App {
         for k in &keys {
             if !r.renderer.has_mesh(k) {
                 let mesh = self.session().mesh(k);
-                r.set_mesh(k, &MeshData::from_bytes(&mesh.context("the scene changed while rendering; try again")?.bytes())?);
+                r.renderer.set_mesh(k, MeshData::from_bytes(&mesh.context("the scene changed while rendering; try again")?.bytes())?);
             }
         }
         r.renderer.retain_meshes(&keys);
@@ -124,14 +124,29 @@ impl App {
         Ok(())
     }
 
-    /// Renders a scene (as produced by `view`) and returns RGBA pixels.
-    pub fn render(&self, scene: &Value, camera: &Camera, w: u32, h: u32) -> Result<Vec<u8>> {
+    /// Starts the graphics card in the background: an agent that builds something will want to see it.
+    pub fn warm_up(self: &std::sync::Arc<Self>) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        let app = self.clone();
+        ONCE.call_once(|| {
+            std::thread::spawn(move || {
+                if let Ok(mut r) = app.renderer() {
+                    // An empty picture builds everything that does not depend on the scene.
+                    let _ = r.as_mut().unwrap().pixels(&Camera::default(), 64, 64);
+                }
+            });
+        });
+    }
+
+    /// Renders a scene (as produced by `view`) and returns the RGBA pixels of each camera.
+    pub fn render(&self, scene: &Value, cameras: &[Camera], w: u32, h: u32) -> Result<Vec<Vec<u8>>> {
         let mut guard = self.renderer()?;
         let r = guard.as_mut().unwrap();
         let keys = scene["objects"].as_array().into_iter().flatten().filter_map(|o| o["mesh"].as_str().map(String::from)).collect();
         self.load(r, keys, scene)?;
         let scene: Scene = serde_json::from_value(scene.clone())?;
-        r.render(&scene, camera, w, h)
+        r.renderer.set_scene(scene);
+        r.views(cameras, w, h)
     }
 }
 

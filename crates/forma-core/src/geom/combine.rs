@@ -6,6 +6,7 @@ use crate::op::{BoolMode, V2};
 use crate::select::Select;
 use glam::{DAffine3, DMat3, DQuat};
 use manifold_rust::linalg::Vec3;
+use rayon::prelude::*;
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::{BooleanEngine, Error, MeshGL64, OpType, WindingRule};
 
@@ -18,7 +19,7 @@ struct Solid {
 fn import(m: &Mesh, index: usize, face_id: impl Fn(usize) -> usize) -> Result<Solid> {
     let mut welded;
     let mut m = m;
-    if !m.is_closed() {
+    if !m.clean && !m.is_closed() {
         welded = m.clone();
         let size = m.bounds().map_or(1.0, |(a, b)| (b - a).length());
         welded.weld(size * 1e-7);
@@ -29,10 +30,11 @@ fn import(m: &Mesh, index: usize, face_id: impl Fn(usize) -> usize) -> Result<So
     }
     let id = Manifold::reserve_ids(1);
     let mut gl = MeshGL64 { num_prop: 3, run_original_id: vec![id], ..Default::default() };
-    for p in &m.pos {
-        gl.vert_properties.extend(p.to_array());
-    }
-    for (t, f) in m.triangles() {
+    gl.vert_properties = m.pos.iter().flat_map(|p| p.to_array()).collect();
+    let tris = m.triangles();
+    gl.tri_verts.reserve(tris.len() * 3);
+    gl.face_id.reserve(tris.len());
+    for (t, f) in tris {
         gl.tri_verts.extend(t.map(u64::from));
         gl.face_id.push(face_id(f as usize) as u64);
     }
@@ -53,27 +55,27 @@ pub fn to_manifold(m: &Mesh) -> Result<Manifold> {
 }
 
 /// Turns triangle groups back into n-gons where a group's outline is one planar simple loop.
-fn polygons(pos: Vec<DVec3>, tris: Vec<([u32; 3], usize)>, attrs: &[Arc<Attr>]) -> Mesh {
-    let mut m = Mesh { pos, faces: vec![] };
+fn polygons(pos: Vec<DVec3>, mut tris: Vec<([u32; 3], usize)>, attrs: &[Arc<Attr>]) -> Mesh {
+    tris.sort_by_key(|t| t.1);
+    let mut m = Mesh { pos, ..Default::default() };
+    m.faces.reserve(tris.len());
     for (t, group) in &tris {
-        m.face(*t, &attrs[*group]);
+        m.face(t, &attrs[*group]);
     }
     let size = m.bounds().map_or(1.0, |(a, b)| (b - a).length());
-    let mut by_group: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-    for (i, (_, g)) in tris.iter().enumerate() {
-        by_group.entry(*g).or_default().push(i as u32);
-    }
-    let mut out = vec![];
-    for (group, list) in by_group {
-        if let [only] = list[..] {
-            out.push(m.faces[only as usize].clone());
-            continue;
+    let ends: Vec<usize> = (1..=tris.len()).filter(|&i| i == tris.len() || tris[i].1 != tris[i - 1].1).collect();
+    let merge = |(k, &end): (usize, &usize)| -> Vec<Face> {
+        let start = if k == 0 { 0 } else { ends[k - 1] };
+        if end - start == 1 {
+            return vec![m.faces[start].clone()];
         }
+        let list: Vec<u32> = (start as u32..end as u32).collect();
+        let mut out = vec![];
         for part in components(&m, &list, |_, _| true) {
             let edges: Vec<(u32, u32)> = outline_edges(&m, &part).iter().map(|e| (e.0, e.1)).collect();
             let mut l = loops(&edges);
             if part.len() > 1 && l.len() == 1 && l[0].len() == edges.len() {
-                let face = Face { v: l.remove(0), attr: attrs[group].clone() };
+                let face = Face { v: l.remove(0).into(), attr: attrs[tris[start].1].clone() };
                 let (c, n) = (m.center(&face), m.normal(&face));
                 if face.v.iter().all(|&v| (m.pos[v as usize] - c).dot(n).abs() <= 1e-7 * size) {
                     out.push(face);
@@ -82,8 +84,10 @@ fn polygons(pos: Vec<DVec3>, tris: Vec<([u32; 3], usize)>, attrs: &[Arc<Attr>]) 
             }
             out.extend(part.iter().map(|&f| m.faces[f as usize].clone()));
         }
-    }
-    m.faces = out;
+        out
+    };
+    let faces: Vec<Vec<Face>> = ends.par_iter().enumerate().with_min_len(256).map(merge).collect();
+    m.faces = faces.concat();
     m.clean();
     m
 }
@@ -112,15 +116,20 @@ fn export(solid: &Manifold) -> Parts {
     (pos, tris)
 }
 
-pub fn boolean(node: &str, inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<Mesh> {
+/// `names` are the steps that brought each input; a chain of cuts is made in one go and keeps their tags.
+pub fn boolean(names: &[&str], inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<Mesh> {
     cap(inputs.iter().map(|m| m.faces.len()).sum::<usize>() as f64)?;
-    let solids: Vec<Solid> =
-        inputs.iter().enumerate().map(|(i, m)| import(m, i, |f| f)).collect::<Result<_>>()?;
+    let solids: Vec<Solid> = inputs.par_iter().enumerate().map(|(i, m)| import(m, i, |f| f)).collect::<Result<_>>()?;
     let op = match mode {
         BoolMode::Union => OpType::Add,
         BoolMode::Difference => OpType::Subtract,
         BoolMode::Intersection => OpType::Intersect,
     };
+    // Solids that are known not to cross themselves go straight to the fast engine. `Auto` would prove it with
+    // exact arithmetic again before every single cut, which takes far longer than the cut.
+    let clean = |m: &Arc<Mesh>| m.clean || contact::apart_from_itself(m);
+    let clean = inputs.iter().all(clean);
+    let engine = if clean { BooleanEngine::Exact } else { BooleanEngine::Auto };
     let mut result = solids[0].solid.clone();
     // A union of one input fuses its overlapping shells.
     if solids.len() == 1 {
@@ -129,8 +138,13 @@ pub fn boolean(node: &str, inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<Mesh>
             bail!("union failed ({}); add a repair node before it", result.status());
         }
     }
-    for (i, s) in solids.iter().enumerate().skip(1) {
-        result = result.boolean_with_engine(&s.solid, op, BooleanEngine::Auto);
+    // Tools that keep clear of each other act as one: a hundred holes for the price of one cut.
+    let apart = clean && mode != BoolMode::Intersection && solids.len() > 2
+        && contact::boxes_apart(inputs[1..].iter().filter_map(|m| m.bounds()).collect());
+    let together = apart.then(|| Manifold::compose(&solids[1..].iter().map(|s| s.solid.clone()).collect::<Vec<_>>()));
+    let tools: Vec<&Manifold> = together.as_ref().map_or_else(|| solids[1..].iter().map(|s| &s.solid).collect(), |t| vec![t]);
+    for (i, s) in tools.into_iter().enumerate().map(|(i, s)| (i + 1, s)) {
+        result = result.boolean_with_engine(s, op, engine);
         if result.status() != Error::NoError {
             bail!("boolean failed at input {i} ({}); add a repair node before it", result.status());
         }
@@ -141,13 +155,14 @@ pub fn boolean(node: &str, inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<Mesh>
     cap(result.num_tri() as f64)?;
     let (pos, tris) = export(&result);
     // Group = position of the source face in the concatenation of all inputs.
+    let tags: Vec<String> = names.iter().map(|n| format!("{n}.cut")).collect();
     let mut base = vec![0];
     let mut attrs = vec![];
     let mut cut = Tagger::default();
     for (i, m) in inputs.iter().enumerate() {
         for f in &m.faces {
             attrs.push(if i > 0 && mode == BoolMode::Difference {
-                cut.add(&f.attr, &format!("{node}.cut"))
+                cut.add(&f.attr, &tags[i])
             } else {
                 f.attr.clone()
             });
@@ -161,7 +176,8 @@ pub fn boolean(node: &str, inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<Mesh>
             (t, (base[input] + face).min(attrs.len() - 1))
         })
         .collect();
-    let m = polygons(pos, tris, &attrs);
+    let mut m = polygons(pos, tris, &attrs);
+    m.clean = clean;
     if !m.is_closed() {
         bail!("the boolean produced an open mesh; move the inputs slightly so faces do not barely touch");
     }
@@ -172,14 +188,17 @@ pub fn simplify(input: &Mesh, tolerance: f64) -> Result<Mesh> {
     positive(tolerance, "tolerance")?;
     // Faces with the same attributes share an id, so edges between them may collapse.
     let mut seen: HashMap<Attr, usize> = HashMap::new();
+    let mut known: FxMap<usize, usize> = FxMap::default();
     let mut attrs = vec![];
     let ids: Vec<usize> = input
         .faces
         .iter()
         .map(|f| {
-            *seen.entry((*f.attr).clone()).or_insert_with(|| {
-                attrs.push(f.attr.clone());
-                attrs.len() - 1
+            *known.entry(Arc::as_ptr(&f.attr) as usize).or_insert_with(|| {
+                *seen.entry((*f.attr).clone()).or_insert_with(|| {
+                    attrs.push(f.attr.clone());
+                    attrs.len() - 1
+                })
             })
         })
         .collect();
@@ -212,7 +231,7 @@ pub fn hull(node: &str, points: &[V3]) -> Result<Mesh> {
     }
     cap(solid.num_tri() as f64)?;
     let (pos, tris) = export(&solid);
-    let mut m = Mesh { pos, faces: vec![] };
+    let mut m = Mesh { pos, ..Default::default() };
     let attr = tag(node, "surface");
     for (t, _, _) in &tris {
         m.face(*t, &attr);
@@ -255,7 +274,17 @@ pub fn array(input: &Mesh, count: u32, offset: V3, rotate: V3, scale: f64) -> Re
         m.pos[base..].iter_mut().for_each(|p| *p = at.transform_point3(*p));
         power = step * power;
     }
-    Ok(m)
+    Ok(kept_apart(m, input, count as usize))
+}
+
+/// Notes that copies of a clean solid do not meet, if their boxes prove it.
+fn kept_apart(mut m: Mesh, input: &Mesh, count: usize) -> Mesh {
+    let n = input.pos.len();
+    m.clean = input.clean && n > 0 && m.pos.len() == n * count && {
+        let bounds = |p: &[DVec3]| p.iter().fold((DVec3::MAX, DVec3::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+        contact::boxes_apart(m.pos.chunks(n).map(bounds).collect())
+    };
+    m
 }
 
 pub fn path_array(input: &Mesh, path: &[V3], count: u32, smooth: u32, closed: bool, align: bool) -> Result<Mesh> {
@@ -305,7 +334,7 @@ pub fn path_array(input: &Mesh, path: &[V3], count: u32, smooth: u32, closed: bo
         m.append(input);
         m.pos[base..].iter_mut().for_each(|v| *v = at + turn * *v);
     }
-    Ok(m)
+    Ok(kept_apart(m, input, n))
 }
 
 /// Icosahedron split once (42 points, 80 triangles), tilted so no face lines up with an axis-aligned strut.
@@ -430,7 +459,7 @@ pub fn lattice(node: &str, input: &Mesh, select: &Select, radius: f64, sides: u3
     let material = input.faces[0].attr.material.clone();
     let material = input.faces.iter().all(|f| f.attr.material == material).then_some(material).flatten();
     let attr = Arc::new(Attr { tags: [format!("{node}.surface")].into(), material });
-    let mut m = Mesh { pos, faces: vec![] };
+    let mut m = Mesh { pos, ..Default::default() };
     for (t, _, _) in out {
         m.face(t, &attr);
     }
@@ -458,7 +487,7 @@ pub fn radial_array(input: &Mesh, count: u32, axis: V3, center: V3, angle: f64) 
         m.append(input);
         m.pos[base..].iter_mut().for_each(|p| *p = c + q * (*p - c));
     }
-    Ok(m)
+    Ok(kept_apart(m, input, n))
 }
 
 fn splitmix(state: &mut u64) -> f64 {
@@ -513,12 +542,13 @@ pub fn scatter(
         m.append(instance);
         m.pos[base..].iter_mut().for_each(|p| *p = point + q * (*p * size));
     }
-    Ok(m)
+    Ok(kept_apart(m, instance, n))
 }
 
 pub fn join(inputs: &[Arc<Mesh>]) -> Result<Mesh> {
     cap(inputs.iter().map(|m| m.faces.len()).sum::<usize>() as f64)?;
     let mut m = Mesh::default();
     inputs.iter().for_each(|i| m.append(i));
+    m.clean = inputs.iter().all(|i| i.clean) && contact::boxes_apart(inputs.iter().filter_map(|i| i.bounds()).collect());
     Ok(m)
 }

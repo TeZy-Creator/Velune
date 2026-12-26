@@ -4,7 +4,7 @@ use crate::doc::{Document, Kind, Node, Object};
 use crate::expr::{self, Params};
 use crate::geom;
 use crate::mesh::Mesh;
-use crate::op::{Op, Space};
+use crate::op::{BoolMode, Op, Space};
 use crate::rig::{self, Skin};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DAffine3, DMat3, DVec3};
@@ -26,10 +26,28 @@ pub struct Evaluator {
     /// Extent of a mesh under a rotation and scale; asked for constantly, slow to compute for dense meshes.
     extents: Mutex<HashMap<(u64, [u64; 9]), Option<Extent>>>,
     closed: Mutex<HashMap<u64, bool>>,
+    facts: Mutex<HashMap<u64, Arc<Facts>>>,
+    /// Mesh keys of objects seen before, by their address. The object is kept, so an address stays unique.
+    seen: Mutex<rustc_hash::FxHashMap<usize, Seen>>,
     skins: Mutex<HashMap<u64, Skin>>,
 }
 
 pub type Extent = (DVec3, DVec3);
+
+/// What is worth knowing about a mesh once and for all.
+#[derive(Default)]
+pub struct Facts {
+    pub closed: bool,
+    pub volume: f64,
+    pub issues: Vec<Value>,
+}
+
+struct Seen {
+    _object: Arc<Object>,
+    /// Fingerprint of the parameters it was made with, if its recipe has expressions.
+    params: Option<u64>,
+    key: u64,
+}
 
 #[derive(Default)]
 struct Cache {
@@ -48,6 +66,8 @@ pub struct Pass<'a> {
     worlds: std::cell::RefCell<HashMap<String, DAffine3>>,
     /// Results of this pass by object.
     known: std::cell::RefCell<HashMap<String, (u64, Arc<Mesh>)>>,
+    /// Fingerprint of the parameters.
+    print: u64,
 }
 
 fn hash(parts: impl Hash) -> u64 {
@@ -58,7 +78,9 @@ fn hash(parts: impl Hash) -> u64 {
 
 impl Evaluator {
     pub fn pass<'a>(&'a self, doc: &'a Document) -> Result<Pass<'a>> {
-        Ok(Pass { doc, params: expr::eval_params(&doc.params)?, ev: self, stack: Default::default(), worlds: Default::default(), known: Default::default() })
+        let params = expr::eval_params(&doc.params)?;
+        let print = hash(params.iter().map(|(k, v)| (k, v.to_bits())).collect::<Vec<_>>());
+        Ok(Pass { doc, params, print, ev: self, stack: Default::default(), worlds: Default::default(), known: Default::default() })
     }
 
     /// Stores raw geometry and returns the id a `stored` node refers to it by.
@@ -75,22 +97,32 @@ impl Evaluator {
         id
     }
 
+    fn find(&self, key: u64) -> Option<Arc<Mesh>> {
+        let c = &mut *self.cache.lock().unwrap();
+        c.tick += 1;
+        let (m, used) = c.map.get_mut(&key)?;
+        *used = c.tick;
+        Some(m.clone())
+    }
+
     fn cached(&self, key: u64, make: impl FnOnce() -> Result<Mesh>) -> Result<Arc<Mesh>> {
-        {
-            let c = &mut *self.cache.lock().unwrap();
-            c.tick += 1;
-            if let Some((m, used)) = c.map.get_mut(&key) {
-                *used = c.tick;
-                return Ok(m.clone());
-            }
+        if let Some(m) = self.find(key) {
+            return Ok(m);
         }
         let m = Arc::new(make()?);
         let c = &mut *self.cache.lock().unwrap();
         c.verts += m.pos.len();
         c.map.insert(key, (m.clone(), c.tick));
-        while c.verts > CACHE_VERTS && c.map.len() > 1 {
-            let old = *c.map.iter().min_by_key(|(_, (_, used))| used).unwrap().0;
-            c.verts -= c.map.remove(&old).unwrap().0.pos.len();
+        if c.verts > CACHE_VERTS {
+            // A quarter at once: looking for the oldest one by one would take longer than the work it saves.
+            let mut age: Vec<(u64, u64)> = c.map.iter().map(|(k, (_, used))| (*used, *k)).collect();
+            age.sort_unstable();
+            for (_, old) in age.iter().filter(|a| a.1 != key) {
+                if c.verts <= CACHE_VERTS / 4 * 3 {
+                    break;
+                }
+                c.verts -= c.map.remove(old).unwrap().0.pos.len();
+            }
         }
         Ok(m)
     }
@@ -112,9 +144,11 @@ fn corner((min, max): Extent, at: &str) -> Result<DVec3> {
     Ok(p)
 }
 
-/// Fills the cache for a whole document on all cores. Errors are left for the real evaluation to report.
-pub fn warm(ev: &Evaluator, doc: &Document) {
-    let ids: Vec<&String> = doc.objects.iter().filter(|(_, o)| matches!(o.kind, Kind::Mesh { .. })).map(|(k, _)| k).collect();
+/// Fills the cache for a document on all cores, looking only at what differs from `old` when it is the same project.
+/// With `facts` also what agents are told about new meshes. Errors are left for the real evaluation to report.
+pub fn warm(ev: &Evaluator, doc: &Document, old: Option<&Document>, facts: bool) {
+    let same = |id: &str, o: &Arc<Object>| old.is_some_and(|d| d.params == doc.params && d.objects.get(id).is_some_and(|x| Arc::ptr_eq(x, o)));
+    let ids: Vec<&String> = doc.objects.iter().filter(|(k, o)| matches!(o.kind, Kind::Mesh { .. }) && !same(k, o)).map(|(k, _)| k).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(ids.len());
     std::thread::scope(|s| {
@@ -122,7 +156,9 @@ pub fn warm(ev: &Evaluator, doc: &Document) {
             s.spawn(|| {
                 let Ok(pass) = ev.pass(doc) else { return };
                 while let Some(id) = ids.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    let _ = pass.object(id);
+                    if let (Ok(found), true) = (pass.object(id), facts) {
+                        pass.facts(&found);
+                    }
                 }
             });
         }
@@ -149,6 +185,11 @@ impl<'a> Pass<'a> {
     pub fn world(&self, id: &str) -> Result<DAffine3> {
         if let Some(m) = self.worlds.borrow().get(id) {
             return Ok(*m);
+        }
+        if self.doc.objects.get(id).is_some_and(|o| o.parent.is_none() && o.attach.is_none()) {
+            let m = self.compute_world(id).with_context(|| format!("placing '{id}'"))?;
+            self.worlds.borrow_mut().insert(id.into(), m);
+            return Ok(m);
         }
         let tag = format!("place of {id}");
         if self.stack.borrow().contains(&tag) {
@@ -182,13 +223,30 @@ impl<'a> Pass<'a> {
         Ok(m)
     }
 
+    /// Closedness, volume and problems of a mesh, given with its key.
+    pub fn facts(&self, (key, mesh): &(u64, Arc<Mesh>)) -> Arc<Facts> {
+        if let Some(f) = self.ev.facts.lock().unwrap().get(key) {
+            return f.clone();
+        }
+        let f = Arc::new(Facts { closed: mesh.clean || mesh.is_closed(), volume: mesh.volume(), issues: crate::inspect::mesh_issues(mesh) });
+        let mut all = self.ev.facts.lock().unwrap();
+        if all.len() > 50_000 {
+            all.clear();
+        }
+        all.insert(*key, f.clone());
+        f
+    }
+
     /// Whether a mesh, given with its key, is a closed solid.
     pub fn closed(&self, (key, mesh): &(u64, Arc<Mesh>)) -> bool {
-        let known = self.ev.closed.lock().unwrap().get(key).copied();
-        known.unwrap_or_else(|| {
-            let c = mesh.is_closed();
-            self.ev.closed.lock().unwrap().insert(*key, c);
-            c
+        // Cheaper than all facts, and playing an animation needs nothing else.
+        mesh.clean || self.ev.facts.lock().unwrap().get(key).map(|f| f.closed).unwrap_or_else(|| {
+            let known = self.ev.closed.lock().unwrap().get(key).copied();
+            known.unwrap_or_else(|| {
+                let c = mesh.is_closed();
+                self.ev.closed.lock().unwrap().insert(*key, c);
+                c
+            })
         })
     }
 
@@ -238,6 +296,25 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// (step, input) of a cut and of the cuts it follows directly. Just its own inputs if picked face numbers
+    /// further down depend on the exact order of faces.
+    fn chain<'n>(&self, nodes: &'n [Node], n: &'n Node) -> Vec<(&'n str, &'n str)> {
+        let own = |n: &'n Node| n.inputs.iter().map(move |i| (n.id.as_str(), i.as_str()));
+        let mut out: Vec<_> = own(n).collect();
+        let cut = |n: &Node| n.enabled && n.op_name() == "boolean" && n.inputs.len() > 1 && n.op.get("mode").is_some_and(|m| m == "difference");
+        let numbered = |v: &Value| ["faces", "edges", "verts"].iter().any(|k| v.get(k).is_some_and(|x| !x.is_null()));
+        if nodes.iter().any(|n| n.op.values().any(numbered)) {
+            return out;
+        }
+        while let Some(before) = out.first().and_then(|(_, i)| nodes.iter().find(|x| x.id == *i)).filter(|b| cut(b)) {
+            if out.len() > 2000 {
+                break;
+            }
+            out.splice(0..1, own(before));
+        }
+        out
+    }
+
     pub fn op(&self, n: &Node) -> Result<Op> {
         let v = expr::resolve(&Value::Object(n.op.clone()), &self.params).with_context(|| format!("node '{}'", n.id))?;
         serde_json::from_value(v).map_err(|e| anyhow!("node '{}' ({}): {e}", n.id, n.op_name()))
@@ -248,7 +325,34 @@ impl<'a> Pass<'a> {
         if let Some(r) = self.known.borrow().get(id) {
             return Ok(r.clone());
         }
-        let r = self.node(id, nodes(self.doc.object(id)?)?.1)?;
+        let o = self.doc.object(id)?;
+        let at = Arc::as_ptr(o) as usize;
+        let key = self.ev.seen.lock().unwrap().get(&at).filter(|s| s.params.is_none_or(|p| p == self.print)).map(|s| s.key);
+        let r = match key.and_then(|k| Some((k, self.ev.find(k)?))) {
+            Some(r) => r,
+            None => {
+                let (all, output) = nodes(o)?;
+                let r = self.node(id, output)?;
+                // The shape of another object, or stored geometry, can change or vanish behind an unchanged recipe.
+                if !all.iter().any(|n| matches!(n.op_name(), "object" | "stored")) {
+                    fn computed(v: &Value) -> bool {
+                        match v {
+                            Value::String(s) => s.contains(['=', '{']),
+                            Value::Array(a) => a.iter().any(computed),
+                            Value::Object(o) => o.values().any(computed),
+                            _ => false,
+                        }
+                    }
+                    let params = all.iter().any(|n| n.op.values().any(computed)).then_some(self.print);
+                    let mut seen = self.ev.seen.lock().unwrap();
+                    if seen.len() > 100_000 {
+                        seen.clear();
+                    }
+                    seen.insert(at, Seen { _object: o.clone(), params, key: r.0 });
+                }
+                r
+            }
+        };
         self.known.borrow_mut().insert(id.into(), r.clone());
         Ok(r)
     }
@@ -330,6 +434,20 @@ impl<'a> Pass<'a> {
             Op::Stored { mesh } => {
                 let m = self.ev.store.lock().unwrap().get(mesh).cloned();
                 Ok((hash(("stored", mesh)), m.ok_or_else(|| anyhow!("stored mesh '{mesh}' is missing"))?))
+            }
+            Op::Boolean { mode: BoolMode::Difference } if self.chain(nodes, n).len() > n.inputs.len() => {
+                // Cuts after cuts are one cut with all tools; the states in between are only made when asked for.
+                let chain = self.chain(nodes, n);
+                let inputs = chain.iter().map(|(_, i)| self.node(object, i)).collect::<Result<Vec<_>>>()?;
+                let names: Vec<&str> = chain.iter().map(|c| c.0).collect();
+                let key = hash(("cuts", &names, inputs.iter().map(|i| i.0).collect::<Vec<_>>()));
+                let meshes: Vec<_> = inputs.into_iter().map(|i| i.1).collect();
+                let mesh = self.ev.cached(key, || {
+                    let m = geom::boolean(&names, &meshes, BoolMode::Difference).with_context(|| format!("node '{id}' (boolean)"))?;
+                    m.check().with_context(|| format!("node '{id}' produced a broken mesh"))?;
+                    Ok(m)
+                })?;
+                Ok((key, mesh))
             }
             _ => {
                 let inputs = n.inputs.iter().map(|i| self.node(object, i)).collect::<Result<Vec<_>>>()?;

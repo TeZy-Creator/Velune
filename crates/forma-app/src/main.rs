@@ -13,6 +13,10 @@ use app::App;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// The Windows heap is slow with the many small pieces that meshes and JSON are made of.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const HELP: &str = "FORMA - 3D modeling for people and AI agents
 
   forma [project.forma]        desktop app

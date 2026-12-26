@@ -68,6 +68,22 @@ reference they read (`guide`) is generated from the Rust types.
 
 Evaluation is cached by content (operation, parameters, inputs), so undo and previews are instant.
 
+## Speed
+
+Measure before and after: `cargo run --release -p forma-core --example perf`.
+
+- **No hashing for topology.** `Mesh::edges` gathers edges by their smaller vertex in linear time. Triangles and quads live inside
+  the face (`SmallVec`), so copying a mesh does not visit the heap for every face.
+- **Clean is remembered.** The exact boolean engine needs surfaces that do not cross themselves. The library can prove that with exact
+  arithmetic, which takes far longer than the cut. `Mesh.clean` records what follows from how a mesh was made, `geom/contact.rs` proves the rest
+  in floating point with a margin; only what stays in doubt gets the exact test. `quick_contact_proof_is_never_wrong` guards this.
+- **Cuts after cuts are one cut.** A chain of differences is handed over at once, tools that keep clear of each other as one solid.
+  Not when a later step picks faces by number, because their order may differ.
+- **Only what changed.** Documents share untouched objects, so comparing two ends at the pointer. Recipes without references are found
+  again by the address of their object. Volume, closedness and problems are kept per mesh. Baking looks at still objects once.
+- **All cores, for large work only.** Loops go parallel from about a thousand items; below that, threads cost more than they give.
+- **Fewer and shorter answers.** `apply` can return the picture too. Long lists give agents short lines, because reading is what they wait for.
+
 ## Animation
 
 **A moment is a document.** The timeline holds tracks: a target (`lamp.position.z`, `sign/text1.reveal`, `material:glow.color`,
@@ -96,12 +112,13 @@ reaches back to the beginning. If it does not, the history is dropped and the do
 
 ## Mesh bytes (`/mesh/{key}`, core to renderer)
 
-Little endian. `u32` magic `FRM2`, then vertex, index, group and edge count; then
+Little endian. `u32` magic `FRM3`, then vertex, index, group and edge count; then
 
 - vertices `f32 pos[3], i16 normal[2]` (octahedral), 16 bytes, shared between triangles where the shading is smooth
 - indices `u32`, then one `u32` face id per triangle (only for picking)
 - groups `u32 first_index, index_count, material_slot`
-- edges `u32 a, b, f32 pa[3], f32 pb[3]`, uploaded to the GPU only when something shows lines
+- for each vertex the `u32` index of the original vertex it stands for
+- edges `u32 a, b` between vertices of this list; lines are only made for the GPU when something shows them
 - with a rig: for each vertex `u8 bone[4], share[4]`
 
 ## Adding an operation

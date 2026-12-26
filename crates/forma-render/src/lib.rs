@@ -365,7 +365,7 @@ impl Renderer {
         }
     }
 
-    pub fn set_mesh(&mut self, key: &str, data: &MeshData) {
+    pub fn set_mesh(&mut self, key: &str, data: MeshData) {
         let bounds = data
             .vertices
             .iter()
@@ -394,12 +394,19 @@ impl Renderer {
             edge_buf: OnceLock::new(),
             skin_buf: (!data.skin.is_empty()).then(|| buffer(&self.device, bytemuck::cast_slice(&data.skin), wgpu::BufferUsages::VERTEX)),
             bone_bounds,
-            data: data.clone(),
+            data,
             bvh: OnceLock::new(),
             edge_map: OnceLock::new(),
+            places: OnceLock::new(),
         };
         self.meshes.insert(key.to_owned(), mesh);
         self.changed();
+    }
+
+    pub fn corners(&self, key: &str, verts: &[u32]) -> Vec<f32> {
+        let Some(m) = self.meshes.get(key) else { return vec![] };
+        let of = m.places.get_or_init(|| m.data.source.iter().enumerate().map(|(i, &v)| (v, i as u32)).collect());
+        verts.iter().filter_map(|v| of.get(v)).flat_map(|&i| m.data.vertices[i as usize].pos).collect()
     }
 
     pub fn has_mesh(&self, key: &str) -> bool {
@@ -468,6 +475,12 @@ impl Renderer {
         self.textures.set_image(id, width, height, rgba)
     }
 
+    /// A finished built-in texture, so that it need not be computed here.
+    pub fn set_pattern(&mut self, name: &str, data: &[u8]) -> bool {
+        self.draws = None;
+        self.textures.set_pattern(name, data)
+    }
+
     pub fn set_options(&mut self, options: Options) {
         self.scene.options = options;
         self.draws = None;
@@ -528,7 +541,7 @@ impl Renderer {
         for (object, wanted, color) in edges.chain(h.hover.iter().map(|e| (&e.object, &e.edges, HOVER))) {
             let Some(mesh) = mesh_of(object).filter(|_| !wanted.is_empty()) else { continue };
             let wanted: HashSet<[u32; 2]> = wanted.iter().flat_map(|&[a, b]| [[a, b], [b, a]]).collect();
-            let lines: Vec<Edge> = mesh.data.edges.iter().filter(|e| wanted.contains(&[e.a, e.b])).copied().collect();
+            let lines: Vec<Edge> = mesh.data.edges.iter().map(|e| mesh.data.line(*e)).filter(|e| wanted.contains(&[e.a, e.b])).collect();
             push(object, bytemuck::cast_slice(&lines), lines.len(), true, color, 1.0, 3.0);
         }
         for set in &h.verts {
@@ -676,7 +689,10 @@ impl Renderer {
             };
             if let Some((color, alpha, width)) = style.filter(|_| !mesh.data.edges.is_empty()) {
                 let [r, g, b] = color.linear();
-                let lines = |data: &MeshData| buffer(&self.device, bytemuck::cast_slice(&data.edges), wgpu::BufferUsages::VERTEX);
+                let lines = |data: &MeshData| {
+                    let lines: Vec<Edge> = data.edges.iter().map(|e| data.line(*e)).collect();
+                    buffer(&self.device, bytemuck::cast_slice(&lines), wgpu::BufferUsages::VERTEX)
+                };
                 // Outlines of bent things are computed here: they only show while somebody edits.
                 let (model, vertices) = match &skin {
                     Some(_) => (Mat4::IDENTITY.to_cols_array(), lines(&pick::bent(o, &mesh.data))),
