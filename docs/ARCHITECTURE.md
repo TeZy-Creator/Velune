@@ -1,0 +1,120 @@
+# FORMA architecture
+
+## Idea
+
+People and agents edit the same document through the same commands. An object's geometry is never a dead mesh:
+it is a **recipe**, a graph of steps that stay editable. Extruding a face with the mouse and an agent calling
+`extrude` add the same kind of step. That replaces Blender's modes, modifiers and geometry nodes by one concept.
+
+```
+ person ── UI (ui/, wgpu in WASM) ── HTTP, human token ─┐
+                                                        ├─ Session ── Document ── Evaluator ── Mesh
+ agent ─── MCP (stdio or HTTP) ───── agent token ───────┘     │
+                                                              └ undo, approvals, locks, conflicts, files
+```
+
+| Crate | Job |
+|---|---|
+| `forma-core` | Document, commands, session, geometry, inspection, formats. No I/O besides files, no GPU |
+| `forma-texture` | Computes the built-in surface textures; no dependencies |
+| `forma-render` | One wgpu renderer: headless for agents (PNG), WASM for the viewport |
+| `forma-app` | The `forma` binary: Tauri window, HTTP server, MCP server |
+| `ui/` | Plain HTML/CSS/JS, embedded in the binary. `ui/pkg` is built from `forma-render` |
+
+## Decisions
+
+**Polygon mesh of our own, Manifold for solids.** Modeling needs n-gons, quads and per-face tags; no Rust kernel
+offers that. Booleans, hulls, simplification, gaps and self-intersection tests come from `manifold-rust`, a pure Rust
+port of Manifold: guaranteed closed output, no C++ toolchain, Apache-2.0. Looked at and not used: `csgrs` (BSP trees, no
+robustness guarantee), `boolmesh` (booleans only), `truck` and OpenCASCADE bindings (B-rep: right for STEP and
+exact fillets, wrong for organic shapes, and a heavy C++ build).
+
+**Tags instead of indices.** Face indices change whenever an earlier step changes (the topological naming problem).
+Every step tags the faces it creates (`extrude1.cap`), tags survive all later steps, and `select` finds geometry by
+tag, side, normal, angle or position. Indices work but are the last resort.
+
+**Textures without UVs.** Agents cannot unwrap a model and people do not like to. Materials name one of the built-in
+tileable textures (`forma-texture`, computed, not shipped as files) or a picture. They are projected from three sides in
+object space and keep their size in metres. GLB export writes the same projection as ordinary UVs and pictures.
+
+**Attachments instead of coordinates.** `place` stores "the bottom of the lid stays on the top of the box". The position is
+computed on every evaluation, so assemblies survive changes of size.
+
+**Presets by name.** `"material": "oak"` or `{"preset": "sunset"}` need no preparation (`look.rs`). Good defaults decide
+how most results look, whoever makes them.
+
+**wgpu inside the webview.** A native wgpu surface under a transparent webview flickers on Linux
+(tauri#9220, closed as not fixable). The same renderer compiled to WASM draws into a canvas on every platform, with
+WebGPU or WebGL2, and native code uses it headless.
+
+**The UI talks HTTP, also inside Tauri.** One protocol for desktop, browser and tests. The server listens on
+loopback only and checks the Host header. The person's token is random per start and only in the window's URL
+fragment; agents get a different token, so they cannot approve their own proposals or change the policy. This stops
+agents that use FORMA's interface, not malware running as the same user.
+
+**Few general tools.** Agents get nine MCP tools; all changes go through `apply` with a list of commands. The
+reference they read (`guide`) is generated from the Rust types.
+
+## Life of a change
+
+0. The commands run once on a throw-away copy without the session lock. That fills the evaluation cache on all cores, so the
+   steps below are quick and nobody waits for somebody else's heavy geometry.
+1. `apply` runs all commands on a copy of the document.
+2. Agents only: refuse if an object is locked, or was changed by someone else since the agent last called `scene`.
+3. Evaluate every mesh. A broken recipe rejects the whole transaction.
+4. The policy may turn it into a proposal, which a person sees in the viewport and approves or rejects.
+5. The copy becomes the document, the old one goes on the undo stack. Objects are shared, so this is cheap.
+6. The answer reports size, volume and problems of everything touched.
+
+Evaluation is cached by content (operation, parameters, inputs), so undo and previews are instant.
+
+## Animation
+
+**A moment is a document.** The timeline holds tracks: a target (`lamp.position.z`, `sign/text1.reveal`, `material:glow.color`,
+`environment:sun_elevation`, `param:open`) with keys, or a formula of `t`. `anim::at(doc, t)` writes the values of that time into a copy and
+drops the tracks. Rendering, measuring, validating and exporting take that copy and need not know about time. The resting scene is never touched.
+
+**Baked playback.** `view::bake` samples the timeline on all cores and keeps only what changes: matrices as `f32` channels, light, lens,
+material and sky values as lists, geometry by content key. Objects whose recipe cannot depend on time are evaluated once
+(`anim::moving_shapes`). The renderer plays the result (`forma-render/clip.rs`) without requests, geometry or parsing, and blends matrices
+between samples, so 30 fps data looks smooth on a 144 Hz screen. The video export plays the same clip.
+
+**Bones without painting.** `rig` stores where each joint stood in the space of the mesh. Weights follow from the distance to the bones,
+four per vertex, and travel at the end of the mesh bytes (8 bytes per vertex: 4 joints, 4 shares of 255). The vertex shader
+bends the mesh; picking and outlines repeat it on the CPU when somebody clicks. Pipelines for bones are only built when needed.
+
+**Recording.** `pose` runs ordinary commands on the moment `t`, compares, and writes what changed as keys. The UI wraps edits in it while
+the timeline is open, so people and agents record the same way.
+
+`/clip`: `u32` length, JSON header padded to 4 bytes, then 16 `f32` per frame, channel after channel.
+
+## Project file
+
+`.forma` is JSON: `document`, the `meshes` that imports and bakes stored, `base` and `history` (the commands of every
+transaction with their author). Opening a project replays the history; if the result equals the saved document, undo
+reaches back to the beginning. If it does not, the history is dropped and the document is used as saved.
+
+## Mesh bytes (`/mesh/{key}`, core to renderer)
+
+Little endian. `u32` magic `FRM2`, then vertex, index, group and edge count; then
+
+- vertices `f32 pos[3], i16 normal[2]` (octahedral), 16 bytes, shared between triangles where the shading is smooth
+- indices `u32`, then one `u32` face id per triangle (only for picking)
+- groups `u32 first_index, index_count, material_slot`
+- edges `u32 a, b, f32 pa[3], f32 pb[3]`, uploaded to the GPU only when something shows lines
+- with a rig: for each vertex `u8 bone[4], share[4]`
+
+## Adding an operation
+
+Add a variant with doc comments to `Op` (`op.rs`), implement it in `geom/`, add a test. The agent reference, the
+validation of parameters and the form in the UI follow from the type. Generators are also listed in
+`reference::GENERATORS`.
+
+## Known limits
+
+- No UV editing. glTF import keeps materials and drops textures, animations and skins.
+- Animated geometry (steps that change) is computed for every frame; baking stops at 6 million different vertices.
+- GLB holds movement and bones, not changing colours, light or recipes. Video has no sound.
+- No inverse kinematics: feet are kept on the ground by the keys. No physics.
+- No B-rep, so no STEP.
+- Shadows come from one sun and two spots; point lights cast none.

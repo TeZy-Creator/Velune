@@ -1,0 +1,21 @@
+[package]
+name = "forma-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
+anyhow.workspace = true
+schemars = "1"
+manifold-rust = { version = "0.19", features = ["parallel"] }
+earcut = "0.4"
+rustc-hash = "2"
+forma-texture = { path = "../forma-texture" }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_lights_punctual"] }
+ttf-parser = "0.25"
+damascene-fonts-roboto = "0.1"

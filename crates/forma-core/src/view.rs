@@ -1,0 +1,278 @@
+//! What the renderer gets: one moment as JSON, or a whole animation baked for playback.
+use crate::anim;
+use crate::doc::{Document, Kind, LightKind, Object, look_rotation};
+use crate::eval::{Evaluator, Pass};
+use crate::inspect;
+use crate::mesh::Mesh;
+use crate::rig::Skin;
+use anyhow::{Result, bail};
+use glam::{DAffine3, DMat4};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A mesh as the renderer wants it, with its weights if it has bones.
+#[derive(Clone)]
+pub struct Shape {
+    pub mesh: Arc<Mesh>,
+    pub skin: Option<Skin>,
+}
+
+impl Shape {
+    pub fn bytes(&self) -> Vec<u8> {
+        inspect::render_bytes(&self.mesh, self.skin.as_ref().map(|s| &s[..]))
+    }
+}
+
+pub type Shapes = HashMap<String, Shape>;
+
+fn cols(m: DAffine3) -> [f32; 16] {
+    DMat4::from(m).as_mat4().to_cols_array()
+}
+
+/// Key, geometry and whether it is an open sheet.
+fn shape(pass: &Pass, id: &str) -> Result<(String, Shape, bool)> {
+    let (key, mesh) = pass.object(id)?;
+    let open = !pass.closed(&(key, mesh.clone()));
+    let (key, skin) = pass.skin(id, key, &mesh)?.map_or((key, None), |(k, s)| (k, Some(s)));
+    Ok((format!("{key:016x}"), Shape { mesh, skin }, open))
+}
+
+fn look(o: &Object, s: &Shape) -> Vec<Option<String>> {
+    let mut slots = inspect::slots(&s.mesh);
+    slots[0] = o.material.clone();
+    slots
+}
+
+/// The built-in sun gives way to one that somebody placed.
+fn sun(doc: &Document) -> Result<Option<Value>> {
+    let e = &doc.environment;
+    let own = doc.objects.iter().any(|(id, o)| matches!(&o.kind, Kind::Light(l) if l.light == LightKind::Sun) && doc.shown(id));
+    if e.sun_intensity <= 0.0 || own {
+        return Ok(None);
+    }
+    let m = DMat4::from_quat(look_rotation(-e.sun_direction())?).as_mat4();
+    Ok(Some(json!({"kind": LightKind::Sun, "matrix": m.to_cols_array(), "color": e.sun_color, "intensity": e.sun_intensity, "softness": e.sun_softness})))
+}
+
+fn environment(doc: &Document) -> Result<Value> {
+    let mut v = serde_json::to_value(&doc.environment)?;
+    if doc.environment.background == "sky" {
+        v["background"] = Value::Null;
+    }
+    Ok(v)
+}
+
+/// One moment. `ghost` marks objects by id, mesh key and place.
+pub fn scene(pass: &Pass, ghost: &dyn Fn(&str, &str, DAffine3) -> bool) -> Result<(Value, Shapes)> {
+    let doc = pass.doc;
+    let (mut objects, mut lights, mut cameras, mut joints) = (vec![], vec![], vec![], vec![]);
+    let (mut errors, mut shapes) = (Map::new(), Shapes::new());
+    lights.extend(sun(doc)?);
+    for (id, o) in &doc.objects {
+        let Ok(m) = pass.world(id) else { continue };
+        if !doc.shown(id) {
+            continue;
+        }
+        let matrix = cols(m);
+        match &o.kind {
+            Kind::Mesh { .. } => match shape(pass, id).and_then(|s| Ok((s, pass.bones(id)?))) {
+                Ok(((key, s, open), bones)) => {
+                    let mut v = json!({"id": id, "mesh": key, "matrix": matrix, "materials": look(o, &s), "two_sided": open, "ghost": ghost(id, &key, m)});
+                    if !bones.is_empty() {
+                        v["bones"] = json!(bones.into_iter().map(cols).collect::<Vec<_>>());
+                        for b in &o.rig {
+                            let up = doc.objects[&b.id].parent.as_ref().filter(|p| o.rig.iter().any(|b| b.id == **p));
+                            joints.push(json!({"id": b.id, "parent": up, "matrix": cols(pass.world(&b.id)?)}));
+                        }
+                    }
+                    objects.push(v);
+                    shapes.insert(key, s);
+                }
+                Err(e) => {
+                    errors.insert(id.clone(), json!(format!("{e:#}")));
+                }
+            },
+            Kind::Light(l) => lights.push(json!({"id": id, "kind": l.light, "matrix": matrix, "color": l.color, "intensity": l.intensity,
+                                                 "angle": l.angle, "softness": l.softness})),
+            Kind::Camera(c) => cameras.push(json!({"id": id, "matrix": matrix, "camera": c})),
+            Kind::Group => {}
+        }
+    }
+    let v = json!({"objects": objects, "lights": lights, "cameras": cameras, "joints": joints, "materials": doc.materials,
+                   "environment": environment(doc)?, "errors": errors});
+    Ok((v, shapes))
+}
+
+// ---- playback ---------------------------------------------------------------------------------
+
+/// What can change about one object, at one frame.
+struct Part {
+    matrix: [f32; 16],
+    shown: bool,
+    shape: Option<String>,
+    bones: Vec<[f32; 16]>,
+    props: Value,
+}
+
+struct Frame {
+    parts: Vec<Part>,
+    sun: Option<Value>,
+    environment: Value,
+    materials: Map<String, Value>,
+}
+
+/// More different vertices than this would not fit an ordinary graphics card next to everything else.
+const MAX_VERTS: usize = 6_000_000;
+
+/// Samples the whole timeline on all cores. The renderer then plays it without asking anything again.
+/// Layout: u32 length of the JSON, the JSON padded to 4 bytes, then matrices (16 f32), channel after channel.
+pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
+    let line = &doc.timeline;
+    if line.duration <= 0.0 {
+        bail!("nothing is animated yet");
+    }
+    let count = line.frames();
+    if count > 20_000 {
+        bail!("{count} frames are too many to play; shorten the timeline or lower fps");
+    }
+    let moving = anim::moving_shapes(doc);
+    let ids: Vec<&String> = doc.objects.keys().collect();
+    let still: HashMap<String, (u64, Arc<Mesh>)> = {
+        let pass = ev.pass(doc)?;
+        let fixed = doc.objects.iter().filter(|(id, o)| matches!(o.kind, Kind::Mesh { .. }) && !moving.contains(*id));
+        fixed.filter_map(|(id, _)| Some((id.clone(), pass.object(id).ok()?))).collect()
+    };
+    let lit: Vec<&str> = line.tracks.keys().filter_map(|k| k.strip_prefix("material:")?.split_once('.')).map(|(m, _)| m).collect();
+
+    let sample = |f: usize| -> Result<(Frame, Shapes, Vec<(String, Value)>)> {
+        let now = anim::at(doc, ev, f as f64 / line.fps as f64)?;
+        let pass = ev.pass(&now)?;
+        pass.know(&still);
+        let (mut parts, mut shapes, mut slots) = (vec![], Shapes::new(), vec![]);
+        for id in &ids {
+            let o = &now.objects[*id];
+            let mut part = Part { matrix: cols(pass.world(id)?), shown: now.shown(id), shape: None, bones: vec![], props: Value::Null };
+            match &o.kind {
+                // A recipe that fails for a moment is not drawn at that moment.
+                Kind::Mesh { .. } => match shape(&pass, id) {
+                    Ok((key, s, open)) => {
+                        part.bones = pass.bones(id)?.into_iter().map(cols).collect();
+                        slots.push((format!("{id} {key}"), json!({"key": key, "materials": look(o, &s), "two_sided": open})));
+                        shapes.insert(key.clone(), s);
+                        part.shape = Some(key);
+                    }
+                    Err(_) => part.shown = false,
+                },
+                Kind::Light(l) => {
+                    let on = if part.shown { l.intensity } else { 0.0 };
+                    part.props = json!({"color": l.color, "intensity": on, "angle": l.angle, "softness": l.softness});
+                }
+                Kind::Camera(c) => part.props = serde_json::to_value(c)?,
+                Kind::Group => {}
+            }
+            parts.push(part);
+        }
+        let materials = lit.iter().map(|m| Ok((m.to_string(), serde_json::to_value(&now.materials[*m])?))).collect::<Result<_>>()?;
+        Ok((Frame { parts, sun: sun(&now)?, environment: environment(&now)?, materials }, shapes, slots))
+    };
+
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(count);
+    let work = || {
+        let (mut frames, mut shapes, mut slots) = (vec![], Shapes::new(), HashMap::new());
+        loop {
+            let f = next.fetch_add(1, Ordering::Relaxed);
+            if f >= count {
+                return Ok((frames, shapes, slots));
+            }
+            let (frame, s, l) = sample(f)?;
+            frames.push((f, frame));
+            shapes.extend(s);
+            slots.extend(l);
+            if shapes.values().map(|s| s.mesh.pos.len()).sum::<usize>() > MAX_VERTS {
+                bail!("the geometry changes in too many frames to keep; animate places, bones or fewer steps, or lower fps");
+            }
+        }
+    };
+    let results: Vec<Result<_>> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("baking failed")))).collect()
+    });
+    let (mut frames, mut shapes, mut slots) = (vec![], Shapes::new(), HashMap::new());
+    for r in results {
+        let (f, s, l) = r?;
+        frames.extend(f);
+        shapes.extend(s);
+        slots.extend(l);
+    }
+    if shapes.values().map(|s| s.mesh.pos.len()).sum::<usize>() > MAX_VERTS {
+        bail!("the geometry changes in too many frames to keep; animate places, bones or fewer steps, or lower fps");
+    }
+    frames.sort_by_key(|f| f.0);
+    let frames: Vec<Frame> = frames.into_iter().map(|f| f.1).collect();
+
+    let mut channels: Vec<f32> = vec![];
+    let mut channel = |get: &dyn Fn(&Frame) -> [f32; 16]| -> Value {
+        let first = get(&frames[0]);
+        if frames.iter().all(|f| get(f) == first) {
+            return Value::Null;
+        }
+        frames.iter().for_each(|f| channels.extend(get(f)));
+        json!(channels.len() / 16 / count - 1)
+    };
+    /// All values if they change.
+    fn series<T: PartialEq + serde::Serialize>(all: Vec<T>) -> Value {
+        if all.iter().all(|x| *x == all[0]) { Value::Null } else { json!(all) }
+    }
+    let (mut objects, mut lights, mut cameras) = (vec![], vec![], vec![]);
+    let first = &frames[0];
+    let suns = series(frames.iter().map(|f| f.sun.clone()).collect());
+    let mut moved_lights = vec![];
+    // The built-in sun always has the first place, dark if there is none.
+    let dark = json!({"kind": "sun", "intensity": 0.0});
+    lights.push(first.sun.clone().unwrap_or(dark.clone()));
+    let suns: Value = suns.as_array().map_or(Value::Null, |a| a.iter().map(|s| if s.is_null() { dark.clone() } else { s.clone() }).collect());
+    for (i, id) in ids.iter().enumerate() {
+        let o = &doc.objects[*id];
+        let part = &first.parts[i];
+        let props = || series(frames.iter().map(|f| f.parts[i].props.clone()).collect());
+        match &o.kind {
+            Kind::Mesh { .. } if frames.iter().any(|f| f.parts[i].shown) => {
+                let mut keys: Vec<&String> = vec![];
+                let picks: Vec<usize> = frames.iter().map(|f| {
+                    let Some(k) = &f.parts[i].shape else { return 0 };
+                    keys.iter().position(|x| *x == k).unwrap_or_else(|| {
+                        keys.push(k);
+                        keys.len() - 1
+                    })
+                }).collect();
+                let shown: Vec<u8> = frames.iter().map(|f| f.parts[i].shown as u8).collect();
+                let bones: Vec<Value> = (0..part.bones.len()).map(|b| channel(&|f| f.parts[i].bones.get(b).copied().unwrap_or(part.bones[b]))).collect();
+                let looks: Vec<&Value> = keys.iter().filter_map(|k| slots.get(&format!("{id} {k}"))).collect();
+                objects.push(json!({"id": id, "matrix": part.matrix, "bones": part.bones, "path": channel(&|f| f.parts[i].matrix), "bone_paths": bones,
+                                    "shown": series(shown), "visible": part.shown, "shapes": looks, "picks": series(picks)}));
+            }
+            Kind::Light(l) => {
+                let mut v = json!({"id": id, "kind": l.light, "matrix": part.matrix});
+                v.as_object_mut().unwrap().extend(part.props.as_object().unwrap().clone());
+                moved_lights.push(json!({"light": lights.len(), "path": channel(&|f| f.parts[i].matrix), "props": props()}));
+                lights.push(v);
+            }
+            Kind::Camera(_) => cameras.push(json!({"id": id, "matrix": part.matrix, "camera": part.props, "path": channel(&|f| f.parts[i].matrix), "props": props()})),
+            _ => {}
+        }
+    }
+    let materials: BTreeMap<&str, Value> = lit.iter().map(|m| (*m, frames.iter().map(|f| f.materials[*m].clone()).collect())).collect();
+    let head = json!({"fps": line.fps, "frames": count, "duration": line.duration, "loop": line.looped, "objects": objects, "lights": lights, "suns": suns,
+        "moved_lights": moved_lights, "cameras": cameras, "materials": doc.materials, "material_series": materials,
+        "environment": first.environment, "environment_series": series(frames.iter().map(|f| f.environment.clone()).collect()),
+        "meshes": shapes.keys().collect::<Vec<_>>()});
+    let mut text = serde_json::to_vec(&head)?;
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut out = (text.len() as u32).to_le_bytes().to_vec();
+    out.extend(text);
+    channels.iter().for_each(|x| out.extend(x.to_le_bytes()));
+    Ok((out, shapes))
+}

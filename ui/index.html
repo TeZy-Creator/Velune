@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FORMA</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <button id="file" class="menu" aria-haspopup="menu"><b id="filename">Untitled</b><span id="unsaved" hidden title="Unsaved changes">•</span></button>
+  <button id="add" title="Add or do anything (Ctrl K)">Add <kbd>Ctrl K</kbd></button>
+  <div class="seg" id="modes" role="radiogroup" aria-label="Select"></div>
+  <div class="seg" id="tools" role="radiogroup" aria-label="Tool"></div>
+  <span class="grow"></span>
+  <div id="agents">
+    <span id="activity" aria-live="polite"></span>
+    <label>Agents <select id="policy" title="What agents may do without asking">
+      <option value="auto">act freely</option>
+      <option value="careful">ask before deleting</option>
+      <option value="approve">ask before every change</option>
+      <option value="read_only">may only look</option>
+    </select></label>
+    <button id="connect">Connect…</button>
+  </div>
+</header>
+<aside id="left">
+  <section id="objects"><h2>Objects</h2><div class="list" role="tree"></div></section>
+  <section id="params"><h2>Parameters <button data-add title="New parameter">+</button></h2><div class="list"></div></section>
+  <section id="materials"><h2>Materials <button data-add title="New material">+</button></h2><div class="list"></div></section>
+</aside>
+<main>
+  <canvas id="view" tabindex="0" aria-label="3D view"></canvas>
+  <svg id="gizmo" aria-hidden="true"></svg>
+  <div id="marquee" hidden></div>
+  <div id="views">
+    <button data-view="iso" title="Perspective (0)">3D</button><button data-view="front" title="Front (7)">Front</button><button data-view="right" title="Right (8)">Right</button><button data-view="top" title="Top (9)">Top</button><button data-view="edges" title="Show polygon edges (X)">Edges</button>
+  </div>
+  <div id="brush" hidden></div>
+  <div id="empty" hidden><p>Empty project</p><p><button id="empty-add">Add a shape</button> or <button id="empty-connect">connect an agent</button></p></div>
+  <div id="proposals"></div>
+  <div id="toast" role="alert" hidden></div>
+</main>
+<aside id="right"></aside>
+<section id="timeline" aria-label="Animation" hidden></section>
+<footer>
+  <button id="animate" title="Animate (A)" aria-pressed="false">Animate</button>
+  <button id="undo" title="Undo (Ctrl Z)">↶</button><button id="redo" title="Redo (Ctrl Shift Z)">↷</button>
+  <div id="history" aria-label="History"></div>
+  <span id="status"></span>
+</footer>
+<dialog id="palette"><input type="text" placeholder="Add a shape, a step or do something" aria-label="Command" autocomplete="off" spellcheck="false"><div class="list" role="listbox"></div></dialog>
+<dialog id="ask"></dialog>
+</body>
+</html>
