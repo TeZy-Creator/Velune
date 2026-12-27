@@ -1,25 +1,27 @@
-use super::modify::{components, outline_edges};
 use super::*;
 use crate::doc::euler;
-use crate::mesh::{Face, Tagger};
+use crate::mesh::{Edges, Face, Ring, Tagger, Use};
 use crate::op::{BoolMode, V2};
 use crate::select::Select;
 use glam::{DAffine3, DMat3, DQuat};
 use manifold_rust::linalg::Vec3;
 use rayon::prelude::*;
 use manifold_rust::manifold::Manifold;
-use manifold_rust::types::{BooleanEngine, Error, MeshGL64, OpType, WindingRule};
+use manifold_rust::edge_op::cleanup_topology;
+use manifold_rust::face_op::calculate_vert_normals;
+use manifold_rust::impl_mesh::ManifoldImpl;
+use manifold_rust::sort::sort_geometry;
+use manifold_rust::types::{BooleanEngine, Error, Halfedge, MeshGL64, OpType, Relation, TriRef, WindingRule};
 
-struct Solid {
-    solid: Manifold,
-    id: u32,
-}
-
-/// `face_id` says which triangles belong together on the way back.
-fn import(m: &Mesh, index: usize, face_id: impl Fn(usize) -> usize) -> Result<Solid> {
+/// Any mesh as a solid whose triangles carry `face(index of their face)`.
+fn import(m: &Mesh, index: usize, face: impl Fn(usize) -> usize) -> Result<Manifold> {
+    if m.clean {
+        let refs: Vec<usize> = (0..m.faces.len()).map(face).collect();
+        return Ok(solid(&[(m, &refs)]));
+    }
     let mut welded;
     let mut m = m;
-    if !m.clean && !m.is_closed() {
+    if !m.is_closed() {
         welded = m.clone();
         let size = m.bounds().map_or(1.0, |(a, b)| (b - a).length());
         welded.weld(size * 1e-7);
@@ -28,15 +30,14 @@ fn import(m: &Mesh, index: usize, face_id: impl Fn(usize) -> usize) -> Result<So
             bail!("input {index} is not a closed solid; add a repair node (or solidify an open surface) before it");
         }
     }
-    let id = Manifold::reserve_ids(1);
-    let mut gl = MeshGL64 { num_prop: 3, run_original_id: vec![id], ..Default::default() };
+    let mut gl = MeshGL64 { num_prop: 3, run_original_id: vec![Manifold::reserve_ids(1)], ..Default::default() };
     gl.vert_properties = m.pos.iter().flat_map(|p| p.to_array()).collect();
     let tris = m.triangles();
     gl.tri_verts.reserve(tris.len() * 3);
     gl.face_id.reserve(tris.len());
     for (t, f) in tris {
         gl.tri_verts.extend(t.map(u64::from));
-        gl.face_id.push(face_id(f as usize) as u64);
+        gl.face_id.push(face(f as usize) as u64);
     }
     let mut solid = Manifold::from_mesh_gl64(&gl);
     if solid.status() != Error::NoError {
@@ -45,106 +46,231 @@ fn import(m: &Mesh, index: usize, face_id: impl Fn(usize) -> usize) -> Result<So
     if solid.status() != Error::NoError {
         bail!("input {index} is not a valid solid ({}); add a repair node before it", solid.status());
     }
-    Ok(Solid { solid, id })
+    Ok(solid)
+}
+
+/// Clean meshes that keep apart, with a number for each of their faces, as one solid. Goes around the import of the
+/// library, which looks for flaws that clean meshes do not have.
+fn solid(meshes: &[(&Mesh, &[usize])]) -> Manifold {
+    let mut first = vec![0u32];
+    let mut s = ManifoldImpl::new();
+    for (m, _) in meshes {
+        s.vert_pos.extend(m.pos.iter().map(|p| Vec3::new(p.x, p.y, p.z)));
+        first.push(s.vert_pos.len() as u32);
+    }
+    s.calculate_bbox();
+    s.set_epsilon(0.0, false);
+    let id = Manifold::reserve_ids(1) as i32;
+    s.mesh_relation.original_id = -1;
+    s.mesh_relation.mesh_id_transform.insert(id, Relation { original_id: id, ..Default::default() });
+    let tris: Vec<(usize, [u32; 3], u32)> = meshes.iter().enumerate().flat_map(|(k, (m, _))| m.triangles().into_iter().map(move |(t, f)| (k, t, f))).collect();
+    let rings: Vec<[u32; 3]> = tris.iter().map(|(m, t, _)| t.map(|v| v + first[*m])).collect();
+    let mut last = (usize::MAX, u32::MAX);
+    let (mut start, mut normal, mut flat) = (0, DVec3::Z, true);
+    for (i, &(k, t, f)) in tris.iter().enumerate() {
+        let (m, refs) = meshes[k];
+        let face = &m.faces[f as usize];
+        if last != (k, f) {
+            last = (k, f);
+            start = i;
+            normal = m.normal(face);
+            let o = m.pos[face.v[0] as usize];
+            flat = face.v.len() == 3 || face.v.iter().all(|&v| (m.pos[v as usize] - o).dot(normal).abs() < s.tolerance);
+        }
+        if !flat {
+            let [a, b, c] = t.map(|v| m.pos[v as usize]);
+            (start, normal) = (i, (b - a).cross(c - a).normalize_or(normal));
+        }
+        s.face_normal.push(Vec3::new(normal.x, normal.y, normal.z));
+        s.mesh_relation.tri_ref.push(TriRef { mesh_id: id, original_id: id, face_id: refs[f as usize] as i32, coplanar_id: start as i32 });
+    }
+    s.halfedge = rings.iter().flat_map(|r| (0..3).map(|k| Halfedge {
+        start_vert: r[k] as i32, end_vert: r[(k + 1) % 3] as i32, paired_halfedge: -1, prop_vert: r[k] as i32,
+    })).collect();
+    let corner = |u: Use, (a, b): (u32, u32)| {
+        let r = &rings[u.face()];
+        let from = if u.forward() { a } else { b };
+        3 * u.face() + (0..3).find(|&k| r[k] == from).unwrap_or(0)
+    };
+    for (e, users) in Edges::new(s.vert_pos.len(), rings.iter().map(|r| &r[..])).iter() {
+        if let [x, y] = users {
+            let (x, y) = (corner(*x, e), corner(*y, e));
+            s.halfedge[x].paired_halfedge = y as i32;
+            s.halfedge[y].paired_halfedge = x as i32;
+        }
+    }
+    // Two parts may touch in one point; the library wants a vertex for each.
+    let mut around = vec![false; s.halfedge.len()];
+    let mut met = vec![false; s.vert_pos.len()];
+    let mut pinched = false;
+    for start in 0..s.halfedge.len() {
+        if !around[start] {
+            pinched |= std::mem::replace(&mut met[s.halfedge[start].start_vert as usize], true);
+            let mut h = start;
+            while !std::mem::replace(&mut around[h], true) {
+                let p = s.halfedge[h].paired_halfedge.max(0) as usize;
+                h = if p % 3 == 2 { p - 2 } else { p + 1 };
+            }
+        }
+    }
+    if pinched {
+        cleanup_topology(&mut s);
+    }
+    calculate_vert_normals(&mut s);
+    s.remove_unreferenced_verts();
+    sort_geometry(&mut s);
+    Manifold::from_impl(s)
+}
+
+/// Connected triangles that `same(first of the group, other)` puts together: the triangles group after group,
+/// the ends of the groups, and the group of each triangle.
+fn flood(half: &[Halfedge], order: &[u32], same: impl Fn(u32, u32) -> bool) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    let mut of = vec![u32::MAX; half.len() / 3];
+    let (mut list, mut ends) = (Vec::with_capacity(order.len()), vec![]);
+    for &seed in order {
+        if of[seed as usize] != u32::MAX {
+            continue;
+        }
+        let group = ends.len() as u32;
+        of[seed as usize] = group;
+        let mut k = list.len();
+        list.push(seed);
+        while k < list.len() {
+            for h in &half[3 * list[k] as usize..][..3] {
+                let t = h.paired_halfedge / 3;
+                if h.paired_halfedge >= 0 && of[t as usize] == u32::MAX && same(seed, t as u32) {
+                    of[t as usize] = group;
+                    list.push(t as u32);
+                }
+            }
+            k += 1;
+        }
+        ends.push(list.len() as u32);
+    }
+    (list, ends, of)
+}
+
+/// A solid as a mesh. Its triangles become n-gons again where a group of `flood` has one flat simple outline.
+fn polygons(solid: &Manifold, (list, ends, of): &(Vec<u32>, Vec<u32>, Vec<u32>), attr: impl Fn(u32) -> Arc<Attr> + Sync) -> Mesh {
+    let half = &solid.as_impl().halfedge;
+    let mut m = Mesh { pos: solid.as_impl().vert_pos.iter().map(|p| DVec3::new(p.x, p.y, p.z)).collect(), ..Default::default() };
+    let size = m.bounds().map_or(1.0, |(a, b)| (b - a).length());
+    let next = |h: usize| if h % 3 == 2 { h - 2 } else { h + 1 };
+    let from = |h: usize| half[h].start_vert as u32;
+    // One ring around the triangles, if that is all there is and it is flat; triangles stay where a face has holes.
+    let outline = |tris: &[u32]| -> Option<Ring> {
+        let border = |h: usize| half[h].paired_halfedge < 0 || of[half[h].paired_halfedge as usize / 3] != of[h / 3];
+        let mut open = tris.iter().flat_map(|&t| 3 * t as usize..3 * t as usize + 3).filter(|&h| border(h));
+        let first = open.next()?;
+        let count = 1 + open.count();
+        let (mut ring, mut h) = (Ring::new(), first);
+        while ring.len() < count {
+            ring.push(from(h));
+            h = next(h);
+            while !border(h) {
+                h = next(half[h].paired_halfedge as usize);
+            }
+            if h == first {
+                break;
+            }
+        }
+        let mut sorted = ring.clone();
+        sorted.sort_unstable();
+        if ring.len() != count || sorted.windows(2).any(|w| w[0] == w[1]) {
+            return None;
+        }
+        let corner = |t: u32| [0, 1, 2].map(|k| m.pos[from(3 * t as usize + k) as usize]);
+        let n = tris.iter().map(|&t| corner(t)).map(|[a, b, c]| (b - a).cross(c - a)).sum::<DVec3>().normalize_or_zero();
+        let c = ring.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / count as f64;
+        ring.iter().all(|&v| (m.pos[v as usize] - c).dot(n).abs() <= 1e-7 * size).then_some(ring)
+    };
+    let merge = |(k, &end): (usize, &u32)| -> Vec<Face> {
+        let tris = &list[if k == 0 { 0 } else { ends[k - 1] as usize }..end as usize];
+        let attr = attr(tris[0]);
+        match if tris.len() == 1 { None } else { outline(tris) } {
+            Some(v) => vec![Face { v, attr }],
+            None => tris.iter().map(|&t| Face { v: (0..3).map(|k| from(3 * t as usize + k)).collect(), attr: attr.clone() }).collect(),
+        }
+    };
+    let faces: Vec<Vec<Face>> = ends.par_iter().enumerate().with_min_len(256).map(merge).collect();
+    m.faces = faces.into_iter().flatten().collect();
+    m.clean();
+    m
+}
+
+/// Triangles of a solid in the order of the faces they came from.
+fn by_face(solid: &Manifold) -> Vec<u32> {
+    let refs = &solid.as_impl().mesh_relation.tri_ref;
+    let mut order: Vec<u32> = (0..solid.num_tri() as u32).collect();
+    order.sort_by_key(|&t| refs[t as usize].face_id);
+    order
+}
+
+/// The mesh of a solid whose triangles know their face, as `attrs` numbers them.
+fn faces(solid: &Manifold, attrs: &[Arc<Attr>]) -> Mesh {
+    let s = solid.as_impl();
+    let face = |t: u32| s.mesh_relation.tri_ref[t as usize].face_id;
+    let groups = flood(&s.halfedge, &by_face(solid), |a, b| face(a) == face(b));
+    polygons(solid, &groups, |t| attrs[(face(t).max(0) as usize).min(attrs.len() - 1)].clone())
 }
 
 /// The mesh as a solid, for exact queries; errors unless it is closed and manifold.
 pub fn to_manifold(m: &Mesh) -> Result<Manifold> {
     m.check()?;
-    Ok(import(m, 0, |f| f)?.solid)
-}
-
-/// Turns triangle groups back into n-gons where a group's outline is one planar simple loop.
-fn polygons(pos: Vec<DVec3>, mut tris: Vec<([u32; 3], usize)>, attrs: &[Arc<Attr>]) -> Mesh {
-    tris.sort_by_key(|t| t.1);
-    let mut m = Mesh { pos, ..Default::default() };
-    m.faces.reserve(tris.len());
-    for (t, group) in &tris {
-        m.face(t, &attrs[*group]);
-    }
-    let size = m.bounds().map_or(1.0, |(a, b)| (b - a).length());
-    let ends: Vec<usize> = (1..=tris.len()).filter(|&i| i == tris.len() || tris[i].1 != tris[i - 1].1).collect();
-    let merge = |(k, &end): (usize, &usize)| -> Vec<Face> {
-        let start = if k == 0 { 0 } else { ends[k - 1] };
-        if end - start == 1 {
-            return vec![m.faces[start].clone()];
-        }
-        let list: Vec<u32> = (start as u32..end as u32).collect();
-        let mut out = vec![];
-        for part in components(&m, &list, |_, _| true) {
-            let edges: Vec<(u32, u32)> = outline_edges(&m, &part).iter().map(|e| (e.0, e.1)).collect();
-            let mut l = loops(&edges);
-            if part.len() > 1 && l.len() == 1 && l[0].len() == edges.len() {
-                let face = Face { v: l.remove(0).into(), attr: attrs[tris[start].1].clone() };
-                let (c, n) = (m.center(&face), m.normal(&face));
-                if face.v.iter().all(|&v| (m.pos[v as usize] - c).dot(n).abs() <= 1e-7 * size) {
-                    out.push(face);
-                    continue;
-                }
-            }
-            out.extend(part.iter().map(|&f| m.faces[f as usize].clone()));
-        }
-        out
-    };
-    let faces: Vec<Vec<Face>> = ends.par_iter().enumerate().with_min_len(256).map(merge).collect();
-    m.faces = faces.concat();
-    m.clean();
-    m
-}
-
-type Parts = (Vec<DVec3>, Vec<([u32; 3], u32, usize)>);
-
-/// Positions and triangles tagged with (original id, face id).
-fn export(solid: &Manifold) -> Parts {
-    let out = solid.get_mesh_gl64(-1);
-    let stride = out.num_prop as usize;
-    let pos = out.vert_properties.chunks(stride).map(|p| DVec3::new(p[0], p[1], p[2])).collect();
-    let mut remap: Vec<u32> = (0..(out.vert_properties.len() / stride) as u32).collect();
-    for (&from, &to) in out.merge_from_vert.iter().zip(&out.merge_to_vert) {
-        remap[from as usize] = to as u32;
-    }
-    let mut tris = vec![];
-    let mut run = 0;
-    for (i, t) in out.tri_verts.chunks(3).enumerate() {
-        while run + 1 < out.run_original_id.len() && out.run_index.get(run + 1).is_some_and(|&s| i as u64 * 3 >= s) {
-            run += 1;
-        }
-        let id = out.run_original_id.get(run).copied().unwrap_or(0);
-        let face = out.face_id.get(i).copied().unwrap_or(0) as usize;
-        tris.push(([0, 1, 2].map(|k| remap[t[k] as usize]), id, face));
-    }
-    (pos, tris)
+    import(m, 0, |f| f)
 }
 
 /// `names` are the steps that brought each input; a chain of cuts is made in one go and keeps their tags.
 pub fn boolean(names: &[&str], inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<Mesh> {
     cap(inputs.iter().map(|m| m.faces.len()).sum::<usize>() as f64)?;
-    let solids: Vec<Solid> = inputs.par_iter().enumerate().map(|(i, m)| import(m, i, |f| f)).collect::<Result<_>>()?;
     let op = match mode {
         BoolMode::Union => OpType::Add,
         BoolMode::Difference => OpType::Subtract,
         BoolMode::Intersection => OpType::Intersect,
     };
+    // Every face of every input gets a number, and what the result keeps of it.
+    let mut base = vec![0];
+    let mut attrs = vec![];
+    let mut cut = Tagger::default();
+    for (i, m) in inputs.iter().enumerate() {
+        let tag = format!("{}.cut", names[i]);
+        attrs.extend(m.faces.iter().map(|f| if i > 0 && mode == BoolMode::Difference { cut.add(&f.attr, &tag) } else { f.attr.clone() }));
+        base.push(attrs.len());
+    }
     // Solids that are known not to cross themselves go straight to the fast engine. `Auto` would prove it with
     // exact arithmetic again before every single cut, which takes far longer than the cut.
-    let clean = |m: &Arc<Mesh>| m.clean || contact::apart_from_itself(m);
-    let clean = inputs.iter().all(clean);
+    let clean = inputs.par_iter().all(|m| m.clean || m.is_closed() && contact::apart_from_itself(m));
     let engine = if clean { BooleanEngine::Exact } else { BooleanEngine::Auto };
-    let mut result = solids[0].solid.clone();
+    // Tools that keep clear of each other act as one: a hundred holes for the price of one cut.
+    let together = clean && mode != BoolMode::Intersection && inputs.len() > 2
+        && contact::boxes_apart(inputs[1..].iter().filter_map(|m| m.bounds()).collect());
+    let numbers: Vec<Vec<usize>> = (0..inputs.len()).map(|i| (base[i]..base[i + 1]).collect()).collect();
+    if clean && mode != BoolMode::Intersection && (inputs.len() == 2 || together)
+        && let Some(mut m) = drill::drill(inputs, &attrs, mode == BoolMode::Difference)
+    {
+        m.clean = true;
+        return Ok(m);
+    }
+    let join = |range: std::ops::Range<usize>| solid(&range.map(|i| (&*inputs[i], &numbers[i][..])).collect::<Vec<_>>());
+    let solids: Vec<Manifold> = if !clean {
+        inputs.par_iter().enumerate().map(|(i, m)| import(m, i, |f| base[i] + f)).collect::<Result<_>>()?
+    } else if together {
+        let (a, b) = rayon::join(|| join(0..1), || join(1..inputs.len()));
+        vec![a, b]
+    } else {
+        (0..inputs.len()).into_par_iter().map(|i| join(i..i + 1)).collect()
+    };
+    let mut solids = solids.into_iter();
+    let mut result = solids.next().unwrap_or_else(Manifold::empty);
     // A union of one input fuses its overlapping shells.
-    if solids.len() == 1 {
+    if inputs.len() == 1 {
         result = result.rebuild_solid(WindingRule::Positive);
         if result.status() != Error::NoError {
             bail!("union failed ({}); add a repair node before it", result.status());
         }
     }
-    // Tools that keep clear of each other act as one: a hundred holes for the price of one cut.
-    let apart = clean && mode != BoolMode::Intersection && solids.len() > 2
-        && contact::boxes_apart(inputs[1..].iter().filter_map(|m| m.bounds()).collect());
-    let together = apart.then(|| Manifold::compose(&solids[1..].iter().map(|s| s.solid.clone()).collect::<Vec<_>>()));
-    let tools: Vec<&Manifold> = together.as_ref().map_or_else(|| solids[1..].iter().map(|s| &s.solid).collect(), |t| vec![t]);
-    for (i, s) in tools.into_iter().enumerate().map(|(i, s)| (i + 1, s)) {
-        result = result.boolean_with_engine(s, op, engine);
+    for (i, s) in solids.enumerate().map(|(i, s)| (i + 1, s)) {
+        result = result.boolean_with_engine(&s, op, engine);
         if result.status() != Error::NoError {
             bail!("boolean failed at input {i} ({}); add a repair node before it", result.status());
         }
@@ -153,30 +279,7 @@ pub fn boolean(names: &[&str], inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<M
         bail!("the boolean result is empty: the inputs do not overlap that way");
     }
     cap(result.num_tri() as f64)?;
-    let (pos, tris) = export(&result);
-    // Group = position of the source face in the concatenation of all inputs.
-    let tags: Vec<String> = names.iter().map(|n| format!("{n}.cut")).collect();
-    let mut base = vec![0];
-    let mut attrs = vec![];
-    let mut cut = Tagger::default();
-    for (i, m) in inputs.iter().enumerate() {
-        for f in &m.faces {
-            attrs.push(if i > 0 && mode == BoolMode::Difference {
-                cut.add(&f.attr, &tags[i])
-            } else {
-                f.attr.clone()
-            });
-        }
-        base.push(attrs.len());
-    }
-    let tris = tris
-        .into_iter()
-        .map(|(t, id, face)| {
-            let input = solids.iter().position(|s| s.id == id).unwrap_or(0);
-            (t, (base[input] + face).min(attrs.len() - 1))
-        })
-        .collect();
-    let mut m = polygons(pos, tris, &attrs);
+    let mut m = faces(&result, &attrs);
     m.clean = clean;
     if !m.is_closed() {
         bail!("the boolean produced an open mesh; move the inputs slightly so faces do not barely touch");
@@ -202,14 +305,11 @@ pub fn simplify(input: &Mesh, tolerance: f64) -> Result<Mesh> {
             })
         })
         .collect();
-    let s = import(input, 0, |f| ids[f])?;
-    let result = s.solid.simplify(tolerance);
+    let result = import(input, 0, |f| ids[f])?.simplify(tolerance);
     if result.status() != Error::NoError || result.is_empty() {
         bail!("simplify left nothing; use a smaller tolerance");
     }
-    let (pos, tris) = export(&result);
-    let tris = tris.into_iter().map(|(t, _, face)| (t, face.min(attrs.len() - 1))).collect();
-    Ok(polygons(pos, tris, &attrs))
+    Ok(faces(&result, &attrs))
 }
 
 pub fn hull(node: &str, points: &[V3]) -> Result<Mesh> {
@@ -230,27 +330,19 @@ pub fn hull(node: &str, points: &[V3]) -> Result<Mesh> {
         return Err(flat());
     }
     cap(solid.num_tri() as f64)?;
-    let (pos, tris) = export(&solid);
-    let mut m = Mesh { pos, ..Default::default() };
-    let attr = tag(node, "surface");
-    for (t, _, _) in &tris {
-        m.face(*t, &attr);
-    }
     // Coplanar neighbours of a seed triangle form one group.
-    let size = m.bounds().map_or(1.0, |(a, b)| (b - a).length());
-    let all: Vec<u32> = (0..tris.len() as u32).collect();
-    let normals: Vec<DVec3> = m.faces.iter().map(|f| m.normal(f)).collect();
-    let groups = components(&m, &all, |seed, other| {
-        let n = normals[seed as usize];
-        let o = m.pos[m.faces[seed as usize].v[0] as usize];
-        normals[other as usize].dot(n) > 0.9999
-            && m.faces[other as usize].v.iter().all(|&v| (m.pos[v as usize] - o).dot(n).abs() <= 1e-9 * size)
+    let s = solid.as_impl();
+    let corners = |t: u32| [0, 1, 2].map(|k| s.vert_pos[s.halfedge[3 * t as usize + k].start_vert as usize]).map(|p| DVec3::new(p.x, p.y, p.z));
+    let normals: Vec<DVec3> = (0..solid.num_tri() as u32).map(corners).map(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero()).collect();
+    let size = s.bbox.size();
+    let size = DVec3::new(size.x, size.y, size.z).length();
+    let order: Vec<u32> = (0..solid.num_tri() as u32).collect();
+    let groups = flood(&s.halfedge, &order, |seed, other| {
+        let (n, o) = (normals[seed as usize], corners(seed)[0]);
+        normals[other as usize].dot(n) > 0.9999 && corners(other).iter().all(|p| (p - o).dot(n).abs() <= 1e-9 * size)
     });
-    let mut grouped = vec![];
-    for (g, list) in groups.iter().enumerate() {
-        grouped.extend(list.iter().map(|&f| (tris[f as usize].0, g)));
-    }
-    Ok(polygons(m.pos, grouped, &vec![attr; groups.len()]))
+    let attr = tag(node, "surface");
+    Ok(polygons(&solid, &groups, |_| attr.clone()))
 }
 
 fn copies(input: &Mesh, count: u32) -> Result<usize> {
@@ -455,13 +547,13 @@ pub fn lattice(node: &str, input: &Mesh, select: &Select, radius: f64, sides: u3
         bail!("lattice failed ({}); try a different radius", solid.status());
     }
     cap(solid.num_tri() as f64)?;
-    let (pos, out) = export(&solid);
+    let s = solid.as_impl();
     let material = input.faces[0].attr.material.clone();
     let material = input.faces.iter().all(|f| f.attr.material == material).then_some(material).flatten();
     let attr = Arc::new(Attr { tags: [format!("{node}.surface")].into(), material });
-    let mut m = Mesh { pos, ..Default::default() };
-    for (t, _, _) in out {
-        m.face(t, &attr);
+    let mut m = Mesh { pos: s.vert_pos.iter().map(|p| DVec3::new(p.x, p.y, p.z)).collect(), ..Default::default() };
+    for t in s.halfedge.chunks(3) {
+        m.face([0, 1, 2].map(|k| t[k].start_vert as u32), &attr);
     }
     m.clean();
     if !m.is_closed() {

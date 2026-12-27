@@ -36,6 +36,8 @@ fn main() {
         "bevel all of 7k edges": [{"op": "box", "size": [1, 1, 1], "segments": [24, 24, 24]}, {"op": "bevel", "width": 0.002}],
         "boolean 20k - 20k": [{"id": "a", "op": "sphere", "radius": 1, "segments": 200, "rings": 100}, {"id": "b", "op": "sphere", "radius": 0.8, "segments": 200, "rings": 100},
             {"id": "c", "op": "transform", "translate": [0.7, 0.1, 0.3], "inputs": ["b"]}, {"op": "boolean", "mode": "difference", "inputs": ["a", "c"]}],
+        "ball - ball 4.6k": [{"id": "a", "op": "sphere", "radius": 1, "segments": 96, "rings": 48}, {"id": "b", "op": "sphere", "radius": 0.8, "segments": 96, "rings": 48},
+            {"id": "c", "op": "transform", "translate": [0.7, 0.1, 0.3], "inputs": ["b"]}, {"op": "boolean", "mode": "difference", "inputs": ["a", "c"]}],
         "boolean 100 holes": [{"id": "plate", "op": "box", "size": [10, 10, 0.2]}, {"id": "hole", "op": "cylinder", "radius": 0.3, "height": 1}, {"op": "array", "id": "row", "count": 10, "offset": [0.9, 0, 0], "inputs": ["hole"]},
             {"op": "array", "id": "grid", "count": 10, "offset": [0, 0.9, 0], "inputs": ["row"]}, {"op": "transform", "id": "at", "translate": [-4.05, -4.05, 0], "inputs": ["grid"]}, {"op": "boolean", "mode": "difference", "inputs": ["plate", "at"]}],
         "blob 8 shapes": [{"op": "blob", "blend": 0.2, "resolution": 128, "shapes": (0..8).map(|i| json!({"shape": "ellipsoid", "center": [i as f64 * 0.3, 0, (i % 3) as f64 * 0.3], "radii": [0.4, 0.3, 0.35]})).collect::<Vec<_>>()}],

@@ -742,3 +742,52 @@ fn cuts_in_one_go_equal_cuts_one_by_one() {
     assert_eq!(tags(&once), tags(&step));
     assert!(once.is_closed() && !to_manifold(&once).unwrap().has_self_intersections());
 }
+
+/// The shortcut for tools that pass through flat faces may pass, but its answers have to be those of the library.
+#[test]
+fn drilling_equals_the_general_boolean() {
+    use manifold_rust::types::{BooleanEngine, OpType};
+    let mut seed = 7u64;
+    let mut random = |a: f64, b: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        a + (b - a) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+    };
+    let clean = |mut m: Mesh, at: DVec3, turn: DVec3| {
+        m.transform(&glam::DAffine3::from_scale_rotation_translation(DVec3::ONE, crate::doc::euler(turn), at));
+        m.clean = true;
+        Arc::new(m)
+    };
+    let pipe = json!({"op":"revolve","points":[[0.15,-1],[0.3,-1],[0.3,1],[0.15,1]],"closed":true,"segments":12});
+    let shape = |k: usize, r: f64| match k % 6 {
+        0 => generate::cylinder("t", r, 2.0, None, 16).unwrap(),
+        1 => generate::cuboid("t", [r, r * 1.7, 2.0], [1, 1, 1]).unwrap(),
+        2 => generate::cylinder("t", r, 2.0, Some(r * 0.3), 9).unwrap(),
+        3 => generate::sphere("t", r, 12, 7).unwrap(),
+        4 => run1(pipe.clone(), &[]),
+        _ => generate::cylinder("t", r, 0.6, None, 24).unwrap(), // blind, or free inside
+    };
+    let bases = [generate::cuboid("p", [4.0, 3.0, 0.8], [1, 1, 1]).unwrap(), l_shape(), generate::cylinder("p", 2.0, 0.8, None, 7).unwrap()];
+    let mut direct = 0;
+    for i in 0..300 {
+        let a = clean(bases[i % 3].clone(), DVec3::ZERO, DVec3::ZERO);
+        let straight = i % 4 == 0;
+        let tools = (0..1 + i % 3).map(|k| {
+            let turn = if straight { DVec3::ZERO } else { DVec3::new(random(-50.0, 50.0), random(-50.0, 50.0), random(0.0, 90.0)) };
+            clean(shape(i / 3 + k, random(0.05, 0.4)), DVec3::new(random(-1.6, 1.6), random(-1.2, 1.2), random(-0.3, 0.8)), turn)
+        });
+        let all: Vec<_> = std::iter::once(a).chain(tools).collect();
+        if !super::contact::boxes_apart(all[1..].iter().filter_map(|m| m.bounds()).collect()) {
+            continue;
+        }
+        let attrs: Vec<_> = all.iter().flat_map(|m| m.faces.iter().map(|f| f.attr.clone())).collect();
+        for (cut, op) in [(true, OpType::Subtract), (false, OpType::Add)] {
+            let Some(m) = super::drill::drill(&all, &attrs, cut) else { continue };
+            direct += 1;
+            let truth = all[1..].iter().fold(to_manifold(&all[0]).unwrap(), |s, t| s.boolean_with_engine(&to_manifold(t).unwrap(), op, BooleanEngine::Robust));
+            let mine = to_manifold(&m).unwrap();
+            assert!((m.volume() - truth.volume()).abs() < 1e-9 && (m.area() - truth.surface_area()).abs() < 1e-8, "case {i}, cut {cut}: {} {}", m.volume(), truth.volume());
+            assert!(m.is_closed() && !mine.has_self_intersections() && mine.genus() == truth.genus(), "case {i}, cut {cut}");
+        }
+    }
+    assert!(direct > 100, "only {direct} cases went the short way");
+}

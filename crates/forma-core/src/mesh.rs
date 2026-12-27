@@ -43,20 +43,29 @@ pub fn edge(a: u32, b: u32) -> Edge {
 /// Memoised "same attributes plus this tag", so faces keep sharing one allocation.
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
-pub struct Tagger(HashMap<(*const Attr, String), (Arc<Attr>, Arc<Attr>)>);
+pub struct Tagger {
+    all: HashMap<(*const Attr, String), Tagged>,
+    /// Neighbours are mostly alike.
+    last: Option<(String, Tagged)>,
+}
+
+/// The attributes before and after. The first are kept because that keeps their address unique.
+type Tagged = (Arc<Attr>, Arc<Attr>);
 
 impl Tagger {
     pub fn add(&mut self, attr: &Arc<Attr>, tag: &str) -> Arc<Attr> {
-        // The source Arc is stored too: it keeps the pointer key valid.
-        self.0
-            .entry((Arc::as_ptr(attr), tag.to_string()))
-            .or_insert_with(|| {
-                let mut a = (**attr).clone();
-                a.tags.insert(tag.to_string());
-                (attr.clone(), Arc::new(a))
-            })
-            .1
-            .clone()
+        if let Some((t, (from, to))) = &self.last
+            && Arc::ptr_eq(from, attr) && t == tag
+        {
+            return to.clone();
+        }
+        let new = self.all.entry((Arc::as_ptr(attr), tag.to_string())).or_insert_with(|| {
+            let mut a = (**attr).clone();
+            a.tags.insert(tag.to_string());
+            (attr.clone(), Arc::new(a))
+        });
+        self.last = Some((tag.to_string(), new.clone()));
+        new.1.clone()
     }
 }
 

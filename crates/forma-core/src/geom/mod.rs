@@ -2,6 +2,7 @@
 mod bevel;
 mod combine;
 mod contact;
+mod drill;
 mod generate;
 mod modify;
 mod organic;
