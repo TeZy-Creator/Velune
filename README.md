@@ -1,24 +1,108 @@
 # Velune
 
-3D modeling and animation where people and AI agents work on the same project, with the same tools, at the same time.
+**3D modeling and animation where people and AI agents work on the same project, with the same tools, at the same time.**
 
-> **Early beta (0.4.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to the file format between versions.
-> Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
-> [Léeme en español](README.es.md)
+[Léeme en español](README.es.md) · [Download for Windows](https://github.com/TeZy-Creator/Velune/releases) · [How it works](docs/ARCHITECTURE.md)
 
-![A café modeled by an agent](docs/cafe.png)
+![A film camera, modeled and rendered in Velune](docs/camera.jpg)
 
-![Four moments of an animated scene: bones, text, light and camera](docs/walker.png)
+> **Early beta (0.4.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
+> the file format between versions. Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
+
+## What it makes
+
+An AI agent made these with Velune's own commands. The pictures come straight out of the program, without editing or path tracing, and every
+project is in [`examples`](examples) to open, take apart and change.
+
+![A planetary gearbox running](docs/gears.webp)
+
+*Planetary gearbox with involute teeth (18, 15 and 48), bearings and 36 drilled holes, turning at the right ratios. [Video](docs/gears.mp4)*
+
+| | |
+|---|---|
+| ![Living room](docs/room.jpg) | ![Café](docs/cafe.jpg) |
+| *Living room, about 130 objects* | *Café* |
+| ![Camera from above](docs/camera2.jpg) | ![Café at night](docs/cafe-night.jpg) |
+| *Leather, knurled dials, engraved numbers* | *The same café with another light preset* |
+
+![Four moments of an animated scene: bones, text, light and camera](docs/walker.jpg)
+
+On a desktop from 2015, computing the geometry of the camera takes 0.08 s, of the living room 0.04 s and of the gearbox 0.8 s. A full quality
+picture of 800 × 600 takes about 0.03 s once the graphics card is warm.
+
+## Why
 
 - **Recipes, not dead meshes.** Every object is a graph of steps (primitives, sweeps, blobs, booleans, bevels, sculpting,
   scatter…) that stay editable. Numbers can be expressions over named parameters.
 - **Everything moves.** Keys or formulas on any value: places, light, colours, lenses, text, parameters. Bones without weight
   painting, ready-made motions, a timeline that records what you do. Export as video (MP4) or animated GLB.
 - **Agents use MCP.** Nine tools; all changes go through one atomic `apply`. Agents pick geometry by meaning
-  (`"tag": "extrude1.cap"`, `"side": "top"`), measure it, validate it and look at pictures: a draft within milliseconds, or materials, light and shadows from the graphics card.
+  (`"tag": "extrude1.cap"`, `"side": "top"`), measure it, validate it and look at pictures: a draft within milliseconds, or materials,
+  light and shadows from the graphics card.
 - **People stay in charge.** Let agents act freely, ask before deleting, ask before everything, or only look. Lock objects,
   preview proposals in the viewport, undo anything. Agents cannot overwrite an edit they have not seen.
 - **Open formats.** Import glTF, GLB, OBJ, STL. Export GLB, OBJ, STL, MP4. Projects are JSON, with history.
+
+## Compared with Blender and Sculta
+
+They are made for different things. [Blender](https://www.blender.org) is a complete studio for people, with decades of work in it.
+[Sculta](https://github.com/wrong-nebula/sculta) is a small headless modeler for agents. Velune sits between them: a window for you, and tools
+for the agent, on one project.
+
+| | Velune 0.4.0 | Blender 5 | Sculta 0.5.1 |
+|---|---|---|---|
+| Made for | people and agents together | people | agents |
+| Window with a 3D view | yes | yes, far more complete | no |
+| Agents (MCP) | built in | with add-ons | built in |
+| Steps stay editable | yes | modifiers and geometry nodes | by running the script again |
+| Animation, bones, video | yes, basic | yes, professional | not documented |
+| Pictures | real time, with materials and shadows | real time and path tracing (Cycles) | shaded preview |
+| UV editing, simulation, compositing | no | yes | UV unwrap only |
+| STEP export | no | no | yes |
+| Size on disk | 35 MB | [about 950 MB][s] | 8 MB |
+| Licence | MIT or Apache-2.0 | GPL | GPL-3.0 |
+
+### Velune and Sculta, same computer
+
+Milliseconds an agent waits, on a 4-core desktop from 2015 (i5-6500) with Windows. Both ran the same parts over MCP, each run in a fresh process,
+median of 9. Sculta is the official Windows binary.
+
+| | Velune | Sculta |
+|---|--:|--:|
+| 30 holes cut one after the other | **5** | 85 |
+| 100 holes in a plate | **10** | 80 |
+| Remeshing a ball | **15** | 577 |
+| Exporting 209 parts as GLB | **17** | 147 |
+| 200 separate bevelled parts | **17** | 34 |
+| First picture, 4 views | **3.8** | 5.1 |
+| Changing one of 200 parts | 0.8 | 0.9 |
+| Ball minus ball, 4,600 faces each | 27.9 | 28.5 |
+| From nothing to a GLB file | 16.8 | **15.8** |
+| Start until ready | 12.6 | **9.9** |
+
+Sculta checks for crossing parts after every change, which costs it time; in Velune that is a separate step (`validate`). Its guide for agents is
+also shorter (2 kB instead of 8).
+
+### Velune and Blender, published numbers
+
+Blender was **not** run for this. These are times other people published, **on other and mostly much faster computers**, so read them as an order of
+magnitude and not as a race.
+
+| | Velune, i5-6500 from 2015 | Blender |
+|---|--:|---|
+| Start, make a small part, write a GLB | **19 ms** | 947 ms and 1,307 ms (5.3; [1][v], [2][s], both measured by Sculta's authors) |
+| Start alone, without a window | **13 ms** | 590–830 ms (5.2, Ryzen 7 9800X3D; [3][t]), 1,590 ms (5.2, Ryzen 7 7840HS; [4][e]) |
+| Picture of 4 views, 1024 px, already running | **7 ms** draft, 40 ms full | 76–95 ms (5.2, RTX 5070; [3][t]) |
+| Ball minus ball, 131,000 faces each | 584 ms | **112 ms** Manifold solver, 584 ms Exact solver (computer not stated; [5][b]) |
+
+So Velune answers an agent much sooner, because it is small and starts at once. In heavy booleans Blender's Manifold solver wins: Velune uses the same
+algorithm, on an old computer, and its time includes making both balls. And Blender does a great deal that Velune does not do at all.
+
+[s]: https://github.com/wrong-nebula/sculta#readme
+[v]: https://github.com/wrong-nebula/sculta/blob/main/docs/VERIFICATION_REPORT.md
+[t]: https://github.com/B7Kompirine/blender-tether#measured-numbers
+[e]: https://eight-engineering-blog.com/p998
+[b]: https://projects.blender.org/blender/blender/pulls/148657
 
 ## Build
 
@@ -32,7 +116,7 @@ cargo run --release -p velune-app     # desktop app; add a .velune file to open 
 cargo test --workspace
 ```
 
-Try `examples/walker.velune` (animated), `examples/cafe.velune` and `examples/lighthouse.velune`. Installer: `cd crates/velune-app && npx @tauri-apps/cli@2 build`.
+Try the projects in [`examples`](examples): `gears` and `walker` are animated. Installer: `cd crates/velune-app && npx @tauri-apps/cli@2 build`.
 
 ## Connect an agent
 
@@ -59,28 +143,6 @@ While the timeline is open, every change of a value is recorded at its time.
 
 Drag a label to change its number. Click a mark in the history bar to go back to it.
 
-## Speed
-
-Milliseconds an agent waits, on a 4-core desktop from 2015 with Windows. Both programs ran the same parts over MCP, each run in a fresh
-process, median of 9. [Sculta](https://github.com/wrong-nebula/sculta) 0.5.1 is the official Windows binary; it is a headless modeler for agents.
-
-| | Velune 0.3.0 | **0.4.0** | Sculta |
-|---|--:|--:|--:|
-| Start until ready | 21 | 12.6 | **9.9** |
-| From nothing to a GLB file | 33 | 16.8 | **15.8** |
-| First picture, 4 views | 798 | **3.8** | 5.1 |
-| 100 holes in a plate | 107 | **10** | 80 |
-| 30 holes cut one after the other | 43 | **5** | 85 |
-| Ball minus ball, 4,600 faces each | 36 | **27.9** | 28.5 |
-| Remeshing a ball | 17 | **15** | 577 |
-| 200 separate bevelled parts | 24 | **17** | 34 |
-| Changing one of 200 parts | 1.6 | **0.8** | 0.9 |
-| Exporting all of it as GLB | 28 | **17** | 147 |
-
-Differences of less than a tenth are noise. The first picture is a draft since 0.4.0; one with materials and shadows takes about a second the
-first time and 25 ms after that. Sculta checks for crossing parts after every change, which costs it time; here that is `validate`. Its guide
-for agents is shorter (2 kB instead of 8). More cases: `cargo run --release -p velune-core --example perf`.
-
 ## Not there yet
 
 No sound in videos, no physics or inverse kinematics, no UV editing, no STEP. Importing a GLB drops its textures and animations.
@@ -92,3 +154,5 @@ Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer
 
 Text uses Roboto Bold (Apache-2.0). Booleans use manifold-rust (Apache-2.0). Video uses OpenH264 (BSD-2-Clause), built from
 source: H.264 is patented in some countries, so check that before you sell Velune itself.
+
+Velune is not connected to the Blender Foundation or to the authors of Sculta.

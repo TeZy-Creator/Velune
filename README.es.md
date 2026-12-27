@@ -1,13 +1,34 @@
 # Velune
 
-Modelado y animación 3D donde personas y agentes de IA trabajan en el mismo proyecto, con las mismas herramientas y al mismo tiempo.
+**Modelado y animación 3D donde personas y agentes de IA trabajan en el mismo proyecto, con las mismas herramientas y al mismo tiempo.**
 
-> **Beta temprana (0.4.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener fallos, y el formato de los proyectos puede cambiar entre versiones.
-> Solo se ha compilado y probado en Windows. El instalador no está firmado, así que Windows puede mostrar un aviso.
+[Read in English](README.md) · [Descargar para Windows](https://github.com/TeZy-Creator/Velune/releases) · [Cómo funciona](docs/ARCHITECTURE.md)
 
-![Cuatro momentos de una escena animada: huesos, texto, luz y cámara](docs/walker.png)
+![Una cámara de fotos modelada y dibujada en Velune](docs/camera.jpg)
 
-## Qué hace
+> **Beta temprana (0.4.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
+> fallos, y el formato de los proyectos puede cambiar entre versiones. Solo se ha compilado y probado en Windows. El instalador no está firmado, así
+> que Windows puede mostrar un aviso.
+
+## Lo que hace
+
+Un agente de IA hizo todo esto con los comandos de Velune. Las imágenes salen tal cual del programa, sin retoques ni trazado de rayos, y los proyectos
+están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
+
+![Una caja de engranajes planetaria en marcha](docs/gears.webp)
+
+*Caja planetaria con dientes de involuta (18, 15 y 48), rodamientos y 36 agujeros taladrados, girando con las proporciones correctas. [Video](docs/gears.mp4)*
+
+| | |
+|---|---|
+| ![Sala](docs/room.jpg) | ![Café](docs/cafe.jpg) |
+| *Sala, unos 130 objetos* | *Café* |
+| ![La cámara desde arriba](docs/camera2.jpg) | ![El café de noche](docs/cafe-night.jpg) |
+| *Cuero, perillas estriadas y números grabados* | *El mismo café con otra luz* |
+
+![Cuatro momentos de una escena animada: huesos, texto, luz y cámara](docs/walker.jpg)
+
+En una compu de 2015, calcular la geometría de la cámara toma 0.08 s, la de la sala 0.04 s y la de los engranajes 0.8 s.
 
 - **Recetas, no mallas muertas.** Cada objeto es una lista de pasos que siempre se pueden cambiar.
 - **Casi todo se anima.** Posición, luces, colores, cámara, desenfoque, textos y parámetros. Personajes con huesos sin pintar pesos,
@@ -18,15 +39,61 @@ Modelado y animación 3D donde personas y agentes de IA trabajan en el mismo pro
 
 ## Empezar
 
-Descarga el instalador en [Releases](../../releases), abre `examples/walker.velune` y pulsa `P`.
+Descarga el instalador en [Releases](https://github.com/TeZy-Creator/Velune/releases), abre `examples/gears.velune` y pulsa `P`.
 Con `A` abres la línea de tiempo y con `Ctrl K` haces cualquier otra cosa.
 
 Para conectar Claude Code: `claude mcp add velune -- "ruta\a\velune.exe" mcp`
+
+## Comparada con Blender y Sculta
+
+Sirven para cosas distintas. [Blender](https://www.blender.org) es un estudio completo para personas, con décadas de trabajo.
+[Sculta](https://github.com/wrong-nebula/sculta) es un modelador pequeño y sin ventana para agentes. Velune está en medio: una ventana para ti y
+herramientas para el agente, sobre un mismo proyecto.
+
+### Velune y Sculta en la misma compu
+
+Milisegundos que espera un agente, en una compu de 2015 (i5-6500) con Windows. Mismas piezas por MCP, cada vez con el programa recién abierto, mediana de 9.
+
+| | Velune | Sculta |
+|---|--:|--:|
+| 30 agujeros uno por uno | **5** | 85 |
+| 100 agujeros en una placa | **10** | 80 |
+| Rehacer la malla de una bola | **15** | 577 |
+| Exportar 209 piezas a GLB | **17** | 147 |
+| 200 piezas biseladas | **17** | 34 |
+| Primera imagen, 4 vistas | **3.8** | 5.1 |
+| Cambiar una de 200 piezas | 0.8 | 0.9 |
+| Bola menos bola, 4 600 caras cada una | 27.9 | 28.5 |
+| De cero a un archivo GLB | 16.8 | **15.8** |
+| Arranque | 12.6 | **9.9** |
+
+Sculta revisa si las piezas se cruzan después de cada cambio, y eso le cuesta tiempo; en Velune es un paso aparte (`validate`).
+
+### Velune y Blender, con datos publicados
+
+Aquí **no** ejecuté Blender. Son tiempos que publicaron otras personas, **en otras compus, casi todas mucho más rápidas**. Tómalos como una idea del tamaño, no
+como una carrera.
+
+| | Velune, i5-6500 de 2015 | Blender |
+|---|--:|---|
+| Arrancar, hacer una pieza y escribir un GLB | **19 ms** | 947 ms y 1 307 ms (5.3; [1][v], [2][s], medidos por los autores de Sculta) |
+| Solo arrancar, sin ventana | **13 ms** | 590–830 ms (5.2, Ryzen 7 9800X3D; [3][t]), 1 590 ms (5.2, Ryzen 7 7840HS; [4][e]) |
+| Imagen de 4 vistas, 1024 px, ya abierto | **7 ms** borrador, 40 ms completa | 76–95 ms (5.2, RTX 5070; [3][t]) |
+| Bola menos bola, 131 000 caras cada una | 584 ms | **112 ms** motor Manifold, 584 ms motor Exact (no dice en qué compu; [5][b]) |
+
+Velune le responde mucho antes a un agente porque es pequeña y arranca al instante. En cortes muy pesados gana Blender con su motor Manifold. Y Blender hace
+muchísimo que Velune no hace: UV, simulaciones, composición, trazado de rayos.
+
+[s]: https://github.com/wrong-nebula/sculta#readme
+[v]: https://github.com/wrong-nebula/sculta/blob/main/docs/VERIFICATION_REPORT.md
+[t]: https://github.com/B7Kompirine/blender-tether#measured-numbers
+[e]: https://eight-engineering-blog.com/p998
+[b]: https://projects.blender.org/blender/blender/pulls/148657
 
 ## Lo que falta
 
 Sonido en los videos, física, pies que se peguen solos al suelo, edición de UV y STEP. Al importar un GLB se pierden sus texturas y animaciones.
 
-Licencia: [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE), la que prefieras.
+Licencia: [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE), la que prefieras. Velune no tiene relación con la Blender Foundation ni con los autores de Sculta.
 
 Cómo compilarla y más detalles: [README en inglés](README.md) y [arquitectura](docs/ARCHITECTURE.md).
