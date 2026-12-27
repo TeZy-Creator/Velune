@@ -251,14 +251,22 @@ pub fn boolean(names: &[&str], inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<M
         m.clean = true;
         return Ok(m);
     }
-    let join = |range: std::ops::Range<usize>| solid(&range.map(|i| (&*inputs[i], &numbers[i][..])).collect::<Vec<_>>());
+    if clean && (inputs.len() == 2 || together) {
+        let tools = if together { &join(&inputs[1..])? } else { &*inputs[1] };
+        if let Some(mut m) = cross::combine(&inputs[0], tools, &attrs, mode) {
+            cap(m.faces.len() as f64)?;
+            m.clean = true;
+            return Ok(m);
+        }
+    }
+    let as_one = |range: std::ops::Range<usize>| solid(&range.map(|i| (&*inputs[i], &numbers[i][..])).collect::<Vec<_>>());
     let solids: Vec<Manifold> = if !clean {
         inputs.par_iter().enumerate().map(|(i, m)| import(m, i, |f| base[i] + f)).collect::<Result<_>>()?
     } else if together {
-        let (a, b) = rayon::join(|| join(0..1), || join(1..inputs.len()));
+        let (a, b) = rayon::join(|| as_one(0..1), || as_one(1..inputs.len()));
         vec![a, b]
     } else {
-        (0..inputs.len()).into_par_iter().map(|i| join(i..i + 1)).collect()
+        (0..inputs.len()).into_par_iter().map(|i| as_one(i..i + 1)).collect()
     };
     let mut solids = solids.into_iter();
     let mut result = solids.next().unwrap_or_else(Manifold::empty);

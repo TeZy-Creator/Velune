@@ -236,7 +236,6 @@ pub fn drill(inputs: &[Arc<Mesh>], attrs: &[Arc<Attr>], cut: bool) -> Option<Mes
         }
         let mut all = face.v.to_vec();
         let mut points = flat.ring.clone();
-        let mut area = signed_area(&points);
         let mut starts = vec![];
         let mut keys: Vec<u32> = rim.keys().copied().collect();
         keys.sort_unstable();
@@ -253,26 +252,28 @@ pub fn drill(inputs: &[Arc<Mesh>], attrs: &[Arc<Attr>], cut: bool) -> Option<Mes
                 v = *rim.get(&v)?;
             }
             // The other way round it would be an island.
-            let hole = signed_area(&points[from..]);
-            if v != first || hole >= 0.0 {
+            if v != first || signed_area(&points[from..]) >= 0.0 {
                 return None;
             }
-            area += hole;
             starts.push(from as u32);
         }
-        let turn = |t: &[u32; 3]| {
-            let [a, b, c] = t.map(|i| points[i as usize]);
-            (b - a).perp_dot(c - a) / 2.0
-        };
-        let new = triangulate_2d(&points, &starts);
-        let whole = (new.iter().map(|t| turn(t).abs()).sum::<f64>() - area).abs() < 1e-9 * area && new.len() == all.len() + 2 * starts.len() - 2;
-        whole.then(|| {
-            let v = |t: [u32; 3]| if turn(&t) < 0.0 { [t[0], t[2], t[1]] } else { t }.map(|i| all[i as usize]);
-            new.into_iter().map(|t| Face { v: Ring::from_slice(&v(t)), attr: attrs[f].clone() }).collect()
-        })
+        Some(fill(&points, &starts)?.into_iter().map(|t| Face { v: Ring::from_slice(&t.map(|i| all[i as usize])), attr: attrs[f].clone() }).collect())
     };
     let kept: Vec<Vec<Face>> = each(rims.len(), m.pos.len() * 4, |f| holes((f, &rims[f]))).into_iter().collect::<Option<_>>()?;
     m.faces = kept.into_iter().flatten().chain(made).collect();
     m.clean();
     m.is_closed().then_some(m)
+}
+
+/// Triangles between a ring and the holes that begin at `starts`, if every point is used and the area is right.
+pub fn fill(points: &[DVec2], starts: &[u32]) -> Option<Vec<[u32; 3]>> {
+    let ends = starts.iter().map(|&s| s as usize).chain([points.len()]);
+    let area: f64 = std::iter::once(0).chain(starts.iter().map(|&s| s as usize)).zip(ends).map(|(a, b)| signed_area(&points[a..b])).sum();
+    let turn = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| points[i as usize]);
+        (b - a).perp_dot(c - a) / 2.0
+    };
+    let new = triangulate_2d(points, starts);
+    let whole = (new.iter().map(|t| turn(t).abs()).sum::<f64>() - area).abs() < 1e-9 * area && new.len() == points.len() + 2 * starts.len() - 2;
+    whole.then(|| new.into_iter().map(|t| if turn(&t) < 0.0 { [t[0], t[2], t[1]] } else { t }).collect())
 }

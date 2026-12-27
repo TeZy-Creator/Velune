@@ -6,7 +6,7 @@
 
 ![Una cámara de fotos modelada y dibujada en Velune](docs/camera.jpg)
 
-> **Beta temprana (0.4.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
+> **Beta temprana (0.4.1).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
 > fallos, y el formato de los proyectos puede cambiar entre versiones. Solo se ha compilado y probado en Windows. El instalador no está firmado, así
 > que Windows puede mostrar un aviso.
 
@@ -56,16 +56,16 @@ Milisegundos que espera un agente, en una compu de 2015 (i5-6500) con Windows. M
 
 | | Velune | Sculta |
 |---|--:|--:|
-| 30 agujeros uno por uno | **5** | 85 |
-| 100 agujeros en una placa | **10** | 80 |
-| Rehacer la malla de una bola | **15** | 577 |
-| Exportar 209 piezas a GLB | **17** | 147 |
+| 30 agujeros uno por uno | **5** | 83 |
+| 100 agujeros en una placa | **10** | 81 |
+| Rehacer la malla de una bola | **15** | 553 |
+| Bola menos bola, 4 600 caras cada una | **7** | 28 |
+| Exportar 209 piezas a GLB | **17** | 146 |
 | 200 piezas biseladas | **17** | 34 |
 | Primera imagen, 4 vistas | **3.8** | 5.1 |
-| Cambiar una de 200 piezas | 0.8 | 0.9 |
-| Bola menos bola, 4 600 caras cada una | 27.9 | 28.5 |
-| De cero a un archivo GLB | 16.8 | **15.8** |
-| Arranque | 12.6 | **9.9** |
+| Cambiar una de 200 piezas | 0.9 | 0.8 |
+| De cero a un archivo GLB | 16.7 | **14.9** |
+| Arranque | 12.9 | **9.1** |
 
 Sculta revisa si las piezas se cruzan después de cada cambio, y eso le cuesta tiempo; en Velune es un paso aparte (`validate`).
 
@@ -79,10 +79,11 @@ como una carrera.
 | Arrancar, hacer una pieza y escribir un GLB | **19 ms** | 947 ms y 1 307 ms (5.3; [1][v], [2][s], medidos por los autores de Sculta) |
 | Solo arrancar, sin ventana | **13 ms** | 590–830 ms (5.2, Ryzen 7 9800X3D; [3][t]), 1 590 ms (5.2, Ryzen 7 7840HS; [4][e]) |
 | Imagen de 4 vistas, 1024 px, ya abierto | **7 ms** borrador, 40 ms completa | 76–95 ms (5.2, RTX 5070; [3][t]) |
-| Bola menos bola, 131 000 caras cada una | 584 ms | **112 ms** motor Manifold, 584 ms motor Exact (no dice en qué compu; [5][b]) |
+| Bola menos bola, 131 000 caras cada una | **45 ms** solo el corte, 97 ms con crear las dos bolas y responderle al agente | 112 ms motor Manifold, 584 ms motor Exact (no dice en qué compu; [5][b]) |
 
-Velune le responde mucho antes a un agente porque es pequeña y arranca al instante. En cortes muy pesados gana Blender con su motor Manifold. Y Blender hace
-muchísimo que Velune no hace: UV, simulaciones, composición, trazado de rayos.
+Velune le responde mucho antes a un agente porque es pequeña y arranca al instante. Sus cortes son rápidos porque solo tocan las caras
+cercanas a la línea donde se cruzan dos sólidos; si hay caras apoyadas exactamente una sobre otra, el corte lo hace la librería Manifold, que con estas
+bolas tardaba 584 ms. Y Blender hace muchísimo que Velune no hace: UV, simulaciones, composición, trazado de rayos.
 
 [s]: https://github.com/wrong-nebula/sculta#readme
 [v]: https://github.com/wrong-nebula/sculta/blob/main/docs/VERIFICATION_REPORT.md

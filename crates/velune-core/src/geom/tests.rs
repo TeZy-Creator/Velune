@@ -747,6 +747,48 @@ fn cuts_in_one_go_equal_cuts_one_by_one() {
     assert!(once.is_closed() && !to_manifold(&once).unwrap().has_self_intersections());
 }
 
+/// Working only near the line where two solids meet gives what the exact engine gives.
+#[test]
+fn crossing_equals_the_general_boolean() {
+    use manifold_rust::types::{BooleanEngine, OpType};
+    let mut seed = 11u64;
+    let mut random = |a: f64, b: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        a + (b - a) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+    };
+    let shape = |k: usize| match k % 7 {
+        0 => generate::sphere("t", 1.0, 24, 12).unwrap(),
+        1 => cube(1.5),
+        2 => l_shape(),
+        3 => run1(json!({"op":"torus","radius":0.8,"tube":0.3,"segments":20,"tube_segments":9}), &[]),
+        4 => generate::cylinder("t", 0.4, 3.0, Some(0.2), 11).unwrap(),
+        5 => run1(json!({"op":"extrude_profile","points":[[-1,-1],[1,-1],[0,1.2]],"height":1.1,"twist":70,"segments":5}), &[]), // bent quads
+        _ => run1(json!({"op":"array","count":3,"offset":[0.7,0,0]}), &[&generate::sphere("t", 0.3, 12, 7).unwrap()]),
+    };
+    let (mut direct, mut aligned, mut all) = (0, 0, 0);
+    for i in 0..294 {
+        // Every third pair is lined up, so that edges and corners meet exactly.
+        let straight = i % 3 == 0;
+        let turn = if straight { DVec3::ZERO } else { DVec3::new(random(-180.0, 180.0), random(-90.0, 90.0), random(0.0, 360.0)) };
+        let at = DVec3::new(random(-0.9, 0.9), random(-0.9, 0.9), random(-0.9, 0.9));
+        let at = if straight { (at * 4.0).round() / 4.0 } else { at };
+        let (a, mut b) = (shape(i / 7), shape(i));
+        b.transform(&glam::DAffine3::from_scale_rotation_translation(DVec3::ONE, crate::doc::euler(turn), at));
+        let attrs: Vec<_> = a.faces.iter().chain(&b.faces).map(|f| f.attr.clone()).collect();
+        for (mode, op) in [(BoolMode::Difference, OpType::Subtract), (BoolMode::Union, OpType::Add), (BoolMode::Intersection, OpType::Intersect)] {
+            all += 1;
+            let Some(m) = super::cross::combine(&a, &b, &attrs, mode) else { continue };
+            direct += 1;
+            aligned += usize::from(straight);
+            let truth = to_manifold(&a).unwrap().boolean_with_engine(&to_manifold(&b).unwrap(), op, BooleanEngine::Robust);
+            let mine = to_manifold(&m).unwrap();
+            assert!((m.volume() - truth.volume()).abs() < 1e-7 && (mine.surface_area() - truth.surface_area()).abs() < 1e-6, "case {i} {mode:?}: volume {} {}, area {} {}", m.volume(), truth.volume(), mine.surface_area(), truth.surface_area());
+            assert!(m.is_closed() && !mine.has_self_intersections() && mine.genus() == truth.genus(), "case {i} {mode:?}: genus {} {}, crosses itself {}", mine.genus(), truth.genus(), mine.has_self_intersections());
+        }
+    }
+    assert!(direct > 600 && aligned > 60, "only {direct} of {all} cases went the short way, {aligned} of them lined up");
+}
+
 /// The shortcut for tools that pass through flat faces may pass, but its answers have to be those of the library.
 #[test]
 fn drilling_equals_the_general_boolean() {

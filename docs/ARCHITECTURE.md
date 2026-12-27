@@ -82,6 +82,10 @@ Measure before and after: `cargo run --release -p velune-core --example perf`.
 - **Drilling is not a boolean.** A tool that passes through flat faces without touching an edge leaves a ring of points on each face and
   nothing else changes. `geom/drill.rs` builds that directly, or gives up when anything is close to a corner, an edge or a plane, and
   the library decides. `drilling_equals_the_general_boolean` compares both.
+- **Two surfaces that cross change only near the line where they meet.** `geom/cross.rs` finds the faces near it with a grid, cuts those, and
+  keeps or drops the rest whole. Coordinates become whole numbers of 40 bits for every yes-or-no question, so the answers are exact; a
+  zero is decided as if the second solid were moved by next to nothing. Faces lying on each other, slivers and spikes go to the library.
+  `crossing_equals_the_general_boolean` compares both.
 - **Around the import of the library.** Clean meshes are handed over as its finished data structure, because its import looks for flaws they
   cannot have. This uses public but unstable parts of `manifold-rust`, so check `combine.rs` when updating it.
 - **Pictures without a graphics card.** Agents get a draft from `velune-app/draft.rs` unless they ask for more: a software renderer with plain

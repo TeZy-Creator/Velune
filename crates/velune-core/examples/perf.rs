@@ -1,6 +1,6 @@
 //! Times of everything people and agents wait for. `cargo run --release -p velune-core --example perf [part of a name]`
 use velune_core::session::{Actor, Session, rehearse};
-use velune_core::{inspect, view};
+use velune_core::{geom, inspect, op::BoolMode, view};
 
 #[global_allocator]
 static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -36,6 +36,10 @@ fn main() {
         "bevel all of 7k edges": [{"op": "box", "size": [1, 1, 1], "segments": [24, 24, 24]}, {"op": "bevel", "width": 0.002}],
         "boolean 20k - 20k": [{"id": "a", "op": "sphere", "radius": 1, "segments": 200, "rings": 100}, {"id": "b", "op": "sphere", "radius": 0.8, "segments": 200, "rings": 100},
             {"id": "c", "op": "transform", "translate": [0.7, 0.1, 0.3], "inputs": ["b"]}, {"op": "boolean", "mode": "difference", "inputs": ["a", "c"]}],
+        "ball - ball 131k": [{"id": "a", "op": "sphere", "radius": 1, "segments": 512, "rings": 256}, {"id": "b", "op": "sphere", "radius": 0.8, "segments": 512, "rings": 256},
+            {"id": "c", "op": "transform", "translate": [0.7, 0.1, 0.3], "inputs": ["b"]}, {"op": "boolean", "mode": "difference", "inputs": ["a", "c"]}],
+        "lined up balls 131k": [{"id": "a", "op": "sphere", "radius": 1, "segments": 512, "rings": 256}, {"id": "b", "op": "sphere", "radius": 0.8, "segments": 512, "rings": 256},
+            {"id": "c", "op": "transform", "translate": [0.7, 0, 0], "inputs": ["b"]}, {"op": "boolean", "mode": "difference", "inputs": ["a", "c"]}],
         "ball - ball 4.6k": [{"id": "a", "op": "sphere", "radius": 1, "segments": 96, "rings": 48}, {"id": "b", "op": "sphere", "radius": 0.8, "segments": 96, "rings": 48},
             {"id": "c", "op": "transform", "translate": [0.7, 0.1, 0.3], "inputs": ["b"]}, {"op": "boolean", "mode": "difference", "inputs": ["a", "c"]}],
         "boolean 100 holes": [{"id": "plate", "op": "box", "size": [10, 10, 0.2]}, {"id": "hole", "op": "cylinder", "radius": 0.3, "height": 1}, {"op": "array", "id": "row", "count": 10, "offset": [0.9, 0, 0], "inputs": ["hole"]},
@@ -72,7 +76,20 @@ fn main() {
         let mesh = s.pass().unwrap().object("x").unwrap().1;
         let shown = best(3, || drop(inspect::render_bytes(&mesh, None)));
         let checked = best(2, || drop(inspect::mesh_issues(&mesh)));
-        row(name, ms, format!("{faces} faces; for the screen {shown:.1} ms; checks for agents {checked:.1} ms"));
+        let bots = best(3, || drop(call(&mut Session::default(), &bot, "apply", json!({"commands": [{"cmd": "add_object", "id": "x", "nodes": nodes}]}))));
+        row(name, ms, format!("{faces} faces; with the answer for an agent {bots:.1} ms; for the screen {shown:.1} ms; checks for agents {checked:.1} ms"));
+    }
+
+    // ---- one cut alone, both balls already there ----
+    if "cut alone 131k".contains(&only) {
+        let ball = |radius| geom::run(&serde_json::from_value(json!({"op": "sphere", "radius": radius, "segments": 512, "rings": 256})).unwrap(), "s", &[]).unwrap();
+        let moved = geom::run(&serde_json::from_value(json!({"op": "transform", "translate": [0.7, 0.1, 0.3]})).unwrap(), "t", &[ball(0.8).into()]).unwrap();
+        let both = [ball(1.0).into(), moved.into()];
+        for mode in [BoolMode::Difference, BoolMode::Union, BoolMode::Intersection] {
+            let mut times: Vec<f64> = (0..15).map(|_| best(1, || drop(geom::boolean(&["a", "b"], &both, mode).unwrap()))).collect();
+            times.sort_by(f64::total_cmp);
+            row(&format!("cut alone 131k, {mode:?}"), times[7], format!("median of 15; best {:.1} ms", times[0]));
+        }
     }
 
     // ---- many objects ----

@@ -260,7 +260,8 @@ pub fn mesh_issues(m: &Mesh) -> Vec<Value> {
     if m.faces.is_empty() {
         return vec![issue("error", "empty", "the recipe produces no geometry".into(), "check the last steps, or delete the object")];
     }
-    let edges = m.edges();
+    // The edges of a clean mesh are known to be fine.
+    let edges = if m.clean { Mesh::default().edges() } else { m.edges() };
     let at = |e: Option<&(u32, u32)>| e.map_or(Value::Null, |e| vec((m.pos[e.0 as usize] + m.pos[e.1 as usize]) / 2.0));
     let open: BTreeSet<_> = edges.iter().filter(|(_, f)| f.len() == 1).map(|(e, _)| e).collect();
     let multi: BTreeSet<_> = edges.iter().filter(|(_, f)| f.len() > 2).map(|(e, _)| e).collect();

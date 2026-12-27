@@ -228,7 +228,9 @@ impl<'a> Pass<'a> {
         if let Some(f) = self.ev.facts.lock().unwrap().get(key) {
             return f.clone();
         }
-        let f = Arc::new(Facts { closed: mesh.clean || mesh.is_closed(), volume: mesh.volume(), issues: crate::inspect::mesh_issues(mesh) });
+        let look = || (mesh.volume(), crate::inspect::mesh_issues(mesh));
+        let (volume, issues) = if mesh.faces.len() < crate::mesh::CHUNK { look() } else { rayon::join(|| mesh.volume(), || crate::inspect::mesh_issues(mesh)) };
+        let f = Arc::new(Facts { closed: mesh.clean || mesh.is_closed(), volume, issues });
         let mut all = self.ev.facts.lock().unwrap();
         if all.len() > 50_000 {
             all.clear();

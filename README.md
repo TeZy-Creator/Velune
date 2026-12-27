@@ -6,7 +6,7 @@
 
 ![A film camera, modeled and rendered in Velune](docs/camera.jpg)
 
-> **Early beta (0.4.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
+> **Early beta (0.4.1).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
 > the file format between versions. Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 
 ## What it makes
@@ -49,7 +49,7 @@ They are made for different things. [Blender](https://www.blender.org) is a comp
 [Sculta](https://github.com/wrong-nebula/sculta) is a small headless modeler for agents. Velune sits between them: a window for you, and tools
 for the agent, on one project.
 
-| | Velune 0.4.0 | Blender 5 | Sculta 0.5.1 |
+| | Velune 0.4.1 | Blender 5 | Sculta 0.5.1 |
 |---|---|---|---|
 | Made for | people and agents together | people | agents |
 | Window with a 3D view | yes | yes, far more complete | no |
@@ -69,16 +69,16 @@ median of 9. Sculta is the official Windows binary.
 
 | | Velune | Sculta |
 |---|--:|--:|
-| 30 holes cut one after the other | **5** | 85 |
-| 100 holes in a plate | **10** | 80 |
-| Remeshing a ball | **15** | 577 |
-| Exporting 209 parts as GLB | **17** | 147 |
+| 30 holes cut one after the other | **5** | 83 |
+| 100 holes in a plate | **10** | 81 |
+| Remeshing a ball | **15** | 553 |
+| Ball minus ball, 4,600 faces each | **7** | 28 |
+| Exporting 209 parts as GLB | **17** | 146 |
 | 200 separate bevelled parts | **17** | 34 |
 | First picture, 4 views | **3.8** | 5.1 |
-| Changing one of 200 parts | 0.8 | 0.9 |
-| Ball minus ball, 4,600 faces each | 27.9 | 28.5 |
-| From nothing to a GLB file | 16.8 | **15.8** |
-| Start until ready | 12.6 | **9.9** |
+| Changing one of 200 parts | 0.9 | 0.8 |
+| From nothing to a GLB file | 16.7 | **14.9** |
+| Start until ready | 12.9 | **9.1** |
 
 Sculta checks for crossing parts after every change, which costs it time; in Velune that is a separate step (`validate`). Its guide for agents is
 also shorter (2 kB instead of 8).
@@ -93,10 +93,11 @@ magnitude and not as a race.
 | Start, make a small part, write a GLB | **19 ms** | 947 ms and 1,307 ms (5.3; [1][v], [2][s], both measured by Sculta's authors) |
 | Start alone, without a window | **13 ms** | 590–830 ms (5.2, Ryzen 7 9800X3D; [3][t]), 1,590 ms (5.2, Ryzen 7 7840HS; [4][e]) |
 | Picture of 4 views, 1024 px, already running | **7 ms** draft, 40 ms full | 76–95 ms (5.2, RTX 5070; [3][t]) |
-| Ball minus ball, 131,000 faces each | 584 ms | **112 ms** Manifold solver, 584 ms Exact solver (computer not stated; [5][b]) |
+| Ball minus ball, 131,000 faces each | **45 ms** the cut alone, 97 ms with making both balls and the answer to the agent | 112 ms Manifold solver, 584 ms Exact solver (computer not stated; [5][b]) |
 
-So Velune answers an agent much sooner, because it is small and starts at once. In heavy booleans Blender's Manifold solver wins: Velune uses the same
-algorithm, on an old computer, and its time includes making both balls. And Blender does a great deal that Velune does not do at all.
+So Velune answers an agent much sooner, because it is small and starts at once. Its cuts are fast because they only touch the faces near the line
+where two solids meet; where faces lie exactly on each other, Velune hands the cut to the Manifold library, which took 584 ms for these balls. And
+Blender does a great deal that Velune does not do at all.
 
 [s]: https://github.com/wrong-nebula/sculta#readme
 [v]: https://github.com/wrong-nebula/sculta/blob/main/docs/VERIFICATION_REPORT.md
