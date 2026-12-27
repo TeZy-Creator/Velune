@@ -21,7 +21,7 @@ project is in [`examples`](examples) to open, take apart and change.
 | | |
 |---|---|
 | ![Living room](docs/room.jpg) | ![Café](docs/cafe.jpg) |
-| *Living room, about 130 objects* | *Café* |
+| *Living room, about 160 objects* | *Café* |
 | ![Camera from above](docs/camera2.jpg) | ![Café at night](docs/cafe-night.jpg) |
 | *Leather, knurled dials, engraved numbers* | *The same café with another light preset* |
 

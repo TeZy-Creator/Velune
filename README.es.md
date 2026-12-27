@@ -22,7 +22,7 @@ están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
 | | |
 |---|---|
 | ![Sala](docs/room.jpg) | ![Café](docs/cafe.jpg) |
-| *Sala, unos 130 objetos* | *Café* |
+| *Sala, unos 160 objetos* | *Café* |
 | ![La cámara desde arriba](docs/camera2.jpg) | ![El café de noche](docs/cafe-night.jpg) |
 | *Cuero, perillas estriadas y números grabados* | *El mismo café con otra luz* |
 
