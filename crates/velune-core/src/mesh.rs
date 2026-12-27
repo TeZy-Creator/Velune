@@ -168,14 +168,6 @@ impl Mesh {
             let [a, b, c] = [i, (i + 1) % v.len(), (i + 2) % v.len()].map(|k| self.pos[v[k] as usize]);
             (b - a).cross(c - b).dot(n) >= 0.0
         });
-        if convex && v.len() > 4 && (0..v.len()).all(|i| {
-            // Without corners in a line a fan is as good as anything, and quick.
-            let [a, b, c] = [i, (i + 1) % v.len(), (i + 2) % v.len()].map(|k| self.pos[v[k] as usize]);
-            let (u, w) = (b - a, c - b);
-            u.cross(w).dot(n) > 1e-9 * u.length() * w.length()
-        }) {
-            return (1..v.len() - 1).map(|i| [v[0], v[i], v[i + 1]]).collect();
-        }
         if v.len() == 4 && convex {
             // Shorter diagonal gives better-shaped triangles.
             let p = |k: usize| self.pos[v[k] as usize];

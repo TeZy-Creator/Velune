@@ -2,7 +2,7 @@
 
 Modelado y animación 3D donde personas y agentes de IA trabajan en el mismo proyecto, con las mismas herramientas y al mismo tiempo.
 
-> **Beta temprana (0.3.0).** Funciona y está probada, pero puede tener fallos, y el formato de los proyectos puede cambiar entre versiones.
+> **Beta temprana (0.4.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener fallos, y el formato de los proyectos puede cambiar entre versiones.
 > Solo se ha compilado y probado en Windows. El instalador no está firmado, así que Windows puede mostrar un aviso.
 
 ![Cuatro momentos de una escena animada: huesos, texto, luz y cámara](docs/walker.png)

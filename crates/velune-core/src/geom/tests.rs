@@ -593,6 +593,10 @@ fn text_and_helix() {
     let o = run1(json!({"op":"text","text":"O"}), &[]);
     assert!(o.is_closed() && o.volume() > 0.0);
     assert_eq!(genus(&o), 1);
+    // Thin bent faces: how they are cut into triangles decides whether they cross.
+    let sign = run1(json!({"op":"text","text":"FORMA","size":0.8,"depth":0.2}), &[]);
+    let sign = run1(json!({"op":"bevel","select":{"tag":"n.front"},"width":0.012}), &[&sign]);
+    assert!(!to_manifold(&sign).unwrap().has_self_intersections());
     let i = run1(json!({"op":"text","text":"I"}), &[]);
     assert_eq!((i.faces.len(), genus(&i)), (6, 0));
     let two = run1(json!({"op":"text","text":"I\nI"}), &[]);

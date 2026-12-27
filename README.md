@@ -2,7 +2,7 @@
 
 3D modeling and animation where people and AI agents work on the same project, with the same tools, at the same time.
 
-> **Early beta (0.3.0).** It works and is tested, but expect rough edges, and changes to the file format between versions.
+> **Early beta (0.4.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to the file format between versions.
 > Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 > [Léeme en español](README.es.md)
 
@@ -15,7 +15,7 @@
 - **Everything moves.** Keys or formulas on any value: places, light, colours, lenses, text, parameters. Bones without weight
   painting, ready-made motions, a timeline that records what you do. Export as video (MP4) or animated GLB.
 - **Agents use MCP.** Nine tools; all changes go through one atomic `apply`. Agents pick geometry by meaning
-  (`"tag": "extrude1.cap"`, `"side": "top"`), measure it, validate it and look at rendered pictures.
+  (`"tag": "extrude1.cap"`, `"side": "top"`), measure it, validate it and look at pictures: a draft within milliseconds, or materials, light and shadows from the graphics card.
 - **People stay in charge.** Let agents act freely, ask before deleting, ask before everything, or only look. Lock objects,
   preview proposals in the viewport, undo anything. Agents cannot overwrite an edit they have not seen.
 - **Open formats.** Import glTF, GLB, OBJ, STL. Export GLB, OBJ, STL, MP4. Projects are JSON, with history.
@@ -61,18 +61,25 @@ Drag a label to change its number. Click a mark in the history bar to go back to
 
 ## Speed
 
-Milliseconds on a 4-core desktop from 2015 (`cargo run --release -p velune-core --example perf`):
+Milliseconds an agent waits, on a 4-core desktop from 2015 with Windows. Both programs ran the same parts over MCP, each run in a fresh
+process, median of 9. [Sculta](https://github.com/wrong-nebula/sculta) 0.5.1 is the official Windows binary; it is a headless modeler for agents.
 
-| | 0.2.0 | 0.3.0 |
-|---|--:|--:|
-| 30 holes cut one after the other | 3977 | 43 |
-| 100 holes in a plate | 255 | 111 |
-| Organic shape of 8 volumes | 584 | 47 |
-| Sculpting, 50 strokes on 131,000 faces | 468 | 55 |
-| A mesh of 131,000 faces for the screen | 319 | 39 |
-| Checking a scene of 1000 objects | 945 | 13 |
-| Moving one of 1000 objects | 13 | 2 |
-| Preparing 4 s of animation, 1000 objects | 286 | 37 |
+| | Velune 0.3.0 | **0.4.0** | Sculta |
+|---|--:|--:|--:|
+| Start until ready | 21 | 12.6 | **9.9** |
+| From nothing to a GLB file | 33 | 16.8 | **15.8** |
+| First picture, 4 views | 798 | **3.8** | 5.1 |
+| 100 holes in a plate | 107 | **10** | 80 |
+| 30 holes cut one after the other | 43 | **5** | 85 |
+| Ball minus ball, 4,600 faces each | 36 | **27.9** | 28.5 |
+| Remeshing a ball | 17 | **15** | 577 |
+| 200 separate bevelled parts | 24 | **17** | 34 |
+| Changing one of 200 parts | 1.6 | **0.8** | 0.9 |
+| Exporting all of it as GLB | 28 | **17** | 147 |
+
+Differences of less than a tenth are noise. The first picture is a draft since 0.4.0; one with materials and shadows takes about a second the
+first time and 25 ms after that. Sculta checks for crossing parts after every change, which costs it time; here that is `validate`. Its guide
+for agents is shorter (2 kB instead of 8). More cases: `cargo run --release -p velune-core --example perf`.
 
 ## Not there yet
 
