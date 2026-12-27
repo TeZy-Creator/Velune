@@ -1,0 +1,3 @@
+# The C library inside the program: fewer files to load at every start, and none to install.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

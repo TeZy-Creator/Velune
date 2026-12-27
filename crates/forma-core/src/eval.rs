@@ -151,17 +151,17 @@ pub fn warm(ev: &Evaluator, doc: &Document, old: Option<&Document>, facts: bool)
     let ids: Vec<&String> = doc.objects.iter().filter(|(k, o)| matches!(o.kind, Kind::Mesh { .. }) && !same(k, o)).map(|(k, _)| k).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(ids.len());
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                let Ok(pass) = ev.pass(doc) else { return };
-                while let Some(id) = ids.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    if let (Ok(found), true) = (pass.object(id), facts) {
-                        pass.facts(&found);
-                    }
-                }
-            });
+    let work = || {
+        let Ok(pass) = ev.pass(doc) else { return };
+        while let Some(id) = ids.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            if let (Ok(found), true) = (pass.object(id), facts) {
+                pass.facts(&found);
+            }
         }
+    };
+    std::thread::scope(|s| {
+        (1..threads).for_each(|_| drop(s.spawn(work)));
+        work();
     });
 }
 

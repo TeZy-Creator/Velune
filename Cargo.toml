@@ -22,8 +22,8 @@ opt-level = 2
 debug = false
 
 [profile.release]
-strip = "debuginfo"
-lto = "thin"
+strip = true
+lto = "fat"
 codegen-units = 1
 
 # The browser viewport: read from this computer, so speed counts more than size.

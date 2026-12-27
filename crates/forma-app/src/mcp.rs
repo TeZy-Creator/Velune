@@ -79,7 +79,18 @@ fn remote(agent: &str, name: &str, args: &Value) -> Option<Result<Value>> {
     Some(ask())
 }
 
+/// Makes one small part and looks at it, for nobody. The first of everything is slow (code comes from the disk,
+/// threads start), and while the agent reads the list of tools there is time for that.
+fn practise() {
+    let app = App::default();
+    let part = json!({"commands": [{"cmd": "add_object", "id": "a", "nodes": [{"id": "b", "op": "box", "size": [1, 1, 1]}, {"id": "c", "op": "cylinder", "radius": 0.2, "height": 2},
+        {"op": "boolean", "mode": "difference", "inputs": ["b", "c"]}, {"op": "bevel", "select": {"side": "top"}, "width": 0.01}]}]});
+    let _ = app.call(&forma_core::session::Actor::Agent("practice".into()), "apply", part);
+    let _ = tools::render(&app, json!({"width": 64, "height": 64}));
+}
+
 pub async fn stdio(app: Arc<App>, headless: bool) -> Result<()> {
+    std::thread::spawn(practise);
     let s = Server { app, join: !headless }.serve(rmcp::transport::stdio()).await?;
     s.waiting().await?;
     Ok(())

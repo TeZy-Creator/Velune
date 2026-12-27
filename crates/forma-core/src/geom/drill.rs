@@ -2,8 +2,7 @@
 //! a face is then a ring of points where its edges pass through, and nothing else changes. `None` means that it is
 //! not that simple, or too close to call; the general boolean decides then.
 use super::*;
-use crate::mesh::{Face, Lists, Ring, edge, plane_axes, ring, triangulate_2d};
-use rayon::prelude::*;
+use crate::mesh::{Face, Lists, Ring, each, edge, plane_axes, ring, triangulate_2d};
 use smallvec::SmallVec;
 
 /// The plane of a face and its outline there.
@@ -98,7 +97,8 @@ pub fn drill(inputs: &[Arc<Mesh>], attrs: &[Arc<Attr>], cut: bool) -> Option<Mes
         let (x, y) = f.v.iter().map(|&v| t.pos[v as usize]).fold((DVec3::MAX, DVec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
         x.cmple(hi + eps).all() && y.cmpge(lo - eps).all()
     };
-    t.faces.par_iter().with_min_len(512).filter(touched).try_for_each(whole)?;
+    let near: Vec<&Face> = t.faces.iter().filter(touched).collect();
+    each(near.len(), near.len() * 4, |i| whole(near[i])).into_iter().collect::<Option<()>>()?;
 
     let base = (a.pos.len() + t.pos.len()) as u32;
     let mut m = Mesh { pos: [&a.pos[..], &t.pos[..]].concat(), ..Default::default() };
@@ -271,7 +271,7 @@ pub fn drill(inputs: &[Arc<Mesh>], attrs: &[Arc<Attr>], cut: bool) -> Option<Mes
             new.into_iter().map(|t| Face { v: Ring::from_slice(&v(t)), attr: attrs[f].clone() }).collect()
         })
     };
-    let kept: Vec<Vec<Face>> = rims.par_iter().enumerate().map(holes).collect::<Option<_>>()?;
+    let kept: Vec<Vec<Face>> = each(rims.len(), m.pos.len() * 4, |f| holes((f, &rims[f]))).into_iter().collect::<Option<_>>()?;
     m.faces = kept.into_iter().flatten().chain(made).collect();
     m.clean();
     m.is_closed().then_some(m)

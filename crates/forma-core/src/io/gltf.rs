@@ -285,7 +285,7 @@ pub fn export(pass: &Pass, ids: &[&String], whole: bool) -> Result<(Vec<u8>, Vec
         });
         job_of.insert(id, n);
     }
-    let mut parts: Vec<Option<Vec<Part>>> = jobs.par_iter().map(|j| Some(j.parts(doc))).collect();
+    let mut parts: Vec<Option<Vec<Part>>> = crate::mesh::each(jobs.len(), jobs.iter().map(|j| j.mesh.faces.len() * 4).sum(), |i| Some(jobs[i].parts(doc)));
     let mut placed: Vec<Option<usize>> = vec![None; jobs.len()];
     for id in &keep {
         let o = &doc.objects[*id];

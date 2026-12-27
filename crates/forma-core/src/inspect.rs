@@ -2,12 +2,11 @@
 use crate::doc::{Anchor, Kind};
 use crate::eval::{Pass, nodes};
 use crate::geom;
-use crate::mesh::{CHUNK, Face, Mesh, Use};
+use crate::mesh::{CHUNK, Face, Mesh, Use, each};
 use crate::select::Select;
 use anyhow::Result;
 use glam::{DAffine3, DVec3};
 use serde_json::{Map, Value, json};
-use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Above this many triangles the exact, slower checks are skipped (and reported as skipped).
@@ -473,7 +472,7 @@ impl Corners {
 
 /// Normal of every face corner: smooth across gentle edges, sharp across hard ones.
 pub fn corner_normals(m: &Mesh, degrees: f64) -> Corners {
-    let (area, unit): (Vec<DVec3>, Vec<DVec3>) = m.faces.par_iter().with_min_len(CHUNK).map(|f| { let a = m.area_vec(f); (a, a.normalize_or_zero()) }).unzip();
+    let (area, unit): (Vec<DVec3>, Vec<DVec3>) = each(m.faces.len(), m.faces.len(), |i| { let a = m.area_vec(&m.faces[i]); (a, a.normalize_or_zero()) }).into_iter().unzip();
     let around = m.around();
     let cos = degrees.to_radians().cos();
     let corner = |i: usize, v: u32| {
@@ -487,7 +486,10 @@ pub fn corner_normals(m: &Mesh, degrees: f64) -> Corners {
     let part = |(k, faces): (usize, &[Face])| -> Vec<DVec3> {
         faces.iter().enumerate().flat_map(|(i, f)| f.v.iter().map(move |&v| (k * CHUNK + i, v))).map(|(i, v)| corner(i, v)).collect()
     };
-    Corners { start, normals: m.faces.par_chunks(CHUNK).enumerate().map(part).collect::<Vec<_>>().concat() }
+    Corners { start, normals: {
+        let parts: Vec<&[Face]> = m.faces.chunks(CHUNK).collect();
+        each(parts.len(), m.faces.len(), |k| part((k, parts[k]))).concat()
+    } }
 }
 
 /// Unit vector as two 16-bit numbers (octahedral mapping).
@@ -506,7 +508,7 @@ pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>) -> Vec<u8> {
     const NONE: u32 = u32::MAX;
     let slots = slots(m);
     let normals = corner_normals(m, 35.0);
-    let packed: Vec<[i16; 2]> = normals.normals.par_iter().with_min_len(CHUNK).map(|n| pack_normal(*n)).collect();
+    let packed: Vec<[i16; 2]> = each(normals.normals.len(), normals.normals.len(), |i| pack_normal(normals.normals[i]));
     let tris = m.triangles();
     // Corners of a vertex that share a normal share a render vertex: a short chain per vertex beats hashing.
     let mut head = vec![NONE; m.pos.len()];

@@ -168,6 +168,14 @@ impl Mesh {
             let [a, b, c] = [i, (i + 1) % v.len(), (i + 2) % v.len()].map(|k| self.pos[v[k] as usize]);
             (b - a).cross(c - b).dot(n) >= 0.0
         });
+        if convex && v.len() > 4 && (0..v.len()).all(|i| {
+            // Without corners in a line a fan is as good as anything, and quick.
+            let [a, b, c] = [i, (i + 1) % v.len(), (i + 2) % v.len()].map(|k| self.pos[v[k] as usize]);
+            let (u, w) = (b - a, c - b);
+            u.cross(w).dot(n) > 1e-9 * u.length() * w.length()
+        }) {
+            return (1..v.len() - 1).map(|i| [v[0], v[i], v[i + 1]]).collect();
+        }
         if v.len() == 4 && convex {
             // Shorter diagonal gives better-shaped triangles.
             let p = |k: usize| self.pos[v[k] as usize];
@@ -290,6 +298,12 @@ impl Mesh {
 
 /// Work on this many faces or vertices is worth a thread of its own.
 pub const CHUNK: usize = 8192;
+
+/// `f(0)`, `f(1)` and so on. Other cores help if the work, counted in faces or vertices, is worth waking them:
+/// that alone takes longer than a small mesh needs from start to end.
+pub fn each<R: Send>(n: usize, work: usize, f: impl Fn(usize) -> R + Sync + Send) -> Vec<R> {
+    if work < CHUNK || n < 2 { (0..n).map(f).collect() } else { (0..n).into_par_iter().map(f).collect() }
+}
 
 /// One face using an edge.
 #[derive(Clone, Copy, Debug, Default)]

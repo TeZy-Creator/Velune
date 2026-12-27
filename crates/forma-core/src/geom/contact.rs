@@ -1,7 +1,7 @@
 //! Quick proof that a surface does not pass through itself, in plain floating point with a safety margin.
 //! "No" means unproven: the exact test of the boolean library then decides. It is a hundred times slower.
 use super::*;
-use crate::mesh::CHUNK;
+use crate::mesh::{CHUNK, each};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy)]
@@ -37,9 +37,10 @@ impl Tree {
             let q = (((t.lo + t.hi) / 2.0 - lo) / size * 2_000_000.0).max(DVec3::ZERO).as_uvec3();
             (spread(q.x) | spread(q.y) << 1 | spread(q.z) << 2, i as u32)
         };
-        let mut order: Vec<(u64, u32)> = tris.par_iter().enumerate().with_min_len(CHUNK).map(code).collect();
-        order.par_sort_unstable();
-        let tris: Vec<Tri> = order.par_iter().with_min_len(CHUNK).map(|o| tris[o.1 as usize]).collect();
+        let n = tris.len();
+        let mut order = each(n, n, |i| code((i, &tris[i])));
+        if n < CHUNK { order.sort_unstable() } else { order.par_sort_unstable() }
+        let tris = each(n, n, |i| tris[order[i].1 as usize]);
         let leaves = tris.len().div_ceil(LEAF).next_power_of_two();
         let mut boxes = vec![(DVec3::MAX, DVec3::MIN); 2 * leaves];
         let join = |a: (DVec3, DVec3), b: (DVec3, DVec3)| (a.0.min(b.0), a.1.max(b.1));
@@ -92,17 +93,27 @@ fn clear(s: &Tri, t: &Tri) -> bool {
 
 const ANGLE: f64 = 1e-9;
 
+/// How much further than `eps` a corner must be from a plane for its direction to differ by `ANGLE` for sure.
+const FAR: f64 = ANGLE / EPS;
+/// `eps` in relation to the size of the mesh.
+const EPS: f64 = 1e-11;
+
 /// Whether two triangles certainly meet in nothing but the corners they share.
 fn apart(s: &Tri, t: &Tri, eps: f64) -> bool {
-    let mut shared = smallvec::SmallVec::<[(usize, usize); 9]>::new();
+    let (mut shared, mut count) = ([(0, 0); 3], 0);
     for i in 0..3 {
-        shared.extend((0..3).filter(|&j| s.id[i] == t.id[j]).map(|j| (i, j)));
+        for j in 0..3 {
+            if s.id[i] == t.id[j] && count < 3 {
+                shared[count] = (i, j);
+                count += 1;
+            }
+        }
     }
     let (n, m) = (s.n, t.n);
     if n == DVec3::ZERO || m == DVec3::ZERO {
         return false;
     }
-    match shared[..] {
+    match shared[..count] {
         [] => {
             // Most pairs are settled by one lying on one side of the other.
             let beside = |a: &Tri, b: &Tri| {
@@ -132,6 +143,13 @@ fn apart(s: &Tri, t: &Tri, eps: f64) -> bool {
         [(i, j)] => {
             // Two fans from one point: look for a plane through it with one on each side.
             let v = s.p[i];
+            let beside = |t: &Tri, j: usize, n: DVec3| {
+                let d = [1, 2].map(|k| (t.p[(j + k) % 3] - v).dot(n));
+                d[0].min(d[1]) > FAR * eps || d[0].max(d[1]) < -FAR * eps
+            };
+            if beside(t, j, n) || beside(s, i, m) {
+                return true;
+            }
             let a = [1, 2].map(|k| (s.p[(i + k) % 3] - v).normalize_or_zero());
             let b = [1, 2].map(|k| (t.p[(j + k) % 3] - v).normalize_or_zero());
             let splits = |k: DVec3| {
@@ -158,6 +176,9 @@ fn apart(s: &Tri, t: &Tri, eps: f64) -> bool {
             // Neighbours: only folded flat onto each other do they overlap.
             let (p, q) = (s.p[3 - i - k], t.p[3 - j - l]);
             let v = s.p[i];
+            if (q - v).dot(n).abs() > FAR * eps {
+                return true;
+            }
             let along = s.p[k] - v;
             let side = n.cross(along).normalize_or_zero();
             let (d, o) = ((q - v).normalize_or_zero(), (p - v).normalize_or_zero());
@@ -171,12 +192,13 @@ fn apart(s: &Tri, t: &Tri, eps: f64) -> bool {
 pub fn apart_from_itself(m: &Mesh) -> bool {
     let Some((lo, hi)) = m.bounds() else { return false };
     let size = (hi - lo).length().max(1e-300);
-    let eps = size * 1e-11;
+    let eps = size * EPS;
     let tri = |&(id, _): &([u32; 3], u32)| {
         let p = id.map(|i| m.pos[i as usize]);
         Tri { id, p, n: (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero(), lo: p[0].min(p[1]).min(p[2]) - eps, hi: p[0].max(p[1]).max(p[2]) + eps }
     };
-    let tris: Vec<Tri> = m.triangles().par_iter().with_min_len(CHUNK).map(tri).collect();
+    let list = m.triangles();
+    let tris = each(list.len(), list.len(), |i| tri(&list[i]));
     // A speck without area proves nothing and would only be found late.
     if tris.is_empty() || tris.iter().any(|t| t.n == DVec3::ZERO) {
         return false;

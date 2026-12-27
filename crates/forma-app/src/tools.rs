@@ -1,13 +1,16 @@
 //! The agent-facing tools. Few and general: one tool changes things, the rest look.
 use crate::app::App;
+use crate::draft;
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
+use forma_core::doc::Kind;
 use forma_core::reference;
 use forma_core::session::Actor;
 use forma_render::Camera;
 use glam::Vec3;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,50 +18,46 @@ pub const INSTRUCTIONS: &str = "FORMA is a 3D modeling and animation app you sha
 Call guide once: it lists everything you need on one page. Then apply commands in labelled transactions (with render:{} to see the result in the same call), \
 and run validate before you say something is done.";
 
-/// (name, description, input schema)
+/// (name, description, input schema). Every session starts by reading this, so each word has to earn its place.
 pub fn list() -> Vec<(&'static str, String, Value)> {
-    let anchor = json!({"type": "object", "description": "{\"object\": id, \"at\": \"top\"} or {\"point\": [x,y,z]}"});
-    let object = |p: Value, required: &[&str]| json!({"type": "object", "properties": p, "required": required, "additionalProperties": false});
-    let time = json!({"type": "number", "description": "Second of the animation; default: at rest"});
-    let num3 = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+    let object = |p: Value, required: &[&str]| if required.is_empty() { json!({"type": "object", "properties": p}) } else { json!({"type": "object", "properties": p, "required": required}) };
+    let text = json!({"type": "string"});
+    let number = json!({"type": "number"});
+    let whole = json!({"type": "integer"});
+    let flag = json!({"type": "boolean"});
+    let any = json!({"type": "object"});
+    let ids = json!({"type": "array", "items": text});
+    let list = json!({"type": "array", "items": number});
+    let one_of = |names: &[&str]| json!({"type": "string", "enum": names});
+    let about = |mut v: Value, about: &str| {
+        v["description"] = about.into();
+        v
+    };
+    let time = about(number.clone(), "second of the animation");
     vec![
-        ("guide", format!("How to model here, on one page; read before the first apply. For more detail pass a topic ({}) or the name of any command or op.", reference::TOPICS.join(", ")),
-         object(json!({"topic": {"type": "string"}}), &[])),
+        ("guide", format!("How to model here, on one page; read it before the first apply. Topics for more: {}, or the name of any command or op.", reference::TOPICS.join(", ")),
+         object(json!({"topic": text}), &[])),
         ("scene", "Everything in the project: objects with size, position, recipe and errors; parameters; materials; what others changed since you last looked.".into(),
-         object(json!({"find": {"type": "string", "description": "Only objects with this in their id or name"}}), &[])),
-        ("inspect", "One object in full: recipe steps, tags with area/centre/normal, problems. With `select` (and optionally `node`, a step of the recipe) lists the matching faces instead.".into(),
-         object(json!({"object": {"type": "string"}, "select": {"type": "object", "description": "see guide topic select"},
-                       "node": {"type": "string"}, "limit": {"type": "integer"}, "time": time}), &["object"])),
-        ("measure", "Distance between two anchors; for two objects also the gap between surfaces and the overlap volume.".into(),
-         object(json!({"from": anchor, "to": anchor, "time": time}), &["from", "to"])),
-        ("apply", ("Change the project: runs commands in order as one atomic, undoable transaction and reports size, volume and problems of what changed. \
-          Commands: add_object update_object delete_objects duplicate transform_objects place repeat add_node update_node remove_node bake set_material delete_material set_param delete_param set_environment animate motion pose set_timeline rig. \
-          Parameters are in guide.").into(),
-         object(json!({"label": {"type": "string", "description": "What this does, for the person reading the history"},
-                       "commands": {"type": "array", "items": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}},
-                       "dry_run": {"type": "boolean", "description": "Report the result without changing anything"},
-                       "render": {"type": "object", "description": "Also answer with a picture of the result: arguments of render, or {} for the usual view. Saves a call"}}), &["commands"])),
-        ("render", "Picture of the scene. Several views are tiled into one image.".into(),
-         object(json!({"views": {"type": "array", "items": {"type": "string"}, "description": "iso (default) iso_back front back left right top bottom, or camera:<object id>"},
-                       "times": {"type": "array", "items": {"type": "number"}, "description": "Seconds of the animation; each gives its own picture, e.g. [0, 0.5, 1] to check a movement. At most 16 pictures"},
-                       "eye": num3, "target": num3,
-                       "objects": {"type": "array", "items": {"type": "string"}, "description": "Frame these objects"},
-                       "isolate": {"type": "boolean", "description": "Hide everything but `objects`"},
-                       "style": {"type": "string", "enum": ["shaded", "edges", "wireframe"]}, "grid": {"type": "boolean", "description": "Show the ground grid"},
-                       "fov": {"type": "number"}, "width": {"type": "integer"}, "height": {"type": "integer"},
-                       "path": {"type": "string", "description": "Also write the picture to this .png file"}}), &[])),
+         object(json!({"find": about(text.clone(), "part of an id or name")}), &[])),
+        ("inspect", "One object in full: steps, tags with area/centre/normal, problems. With select, the matching faces.".into(),
+         object(json!({"object": text, "select": any, "node": about(text.clone(), "a step of the recipe"), "limit": whole, "time": time}), &["object"])),
+        ("measure", "Distance between {\"object\":id,\"at\":\"top\"} or {\"point\":[x,y,z]}; for two objects also the gap between surfaces and the overlap volume.".into(),
+         object(json!({"from": any, "to": any, "time": time}), &["from", "to"])),
+        ("apply", "Run commands (see guide) in order as one undoable transaction, all or nothing. Answers with size, volume and problems of what changed.".into(),
+         object(json!({"commands": {"type": "array", "items": any}, "label": about(text.clone(), "what this does, for the history"), "dry_run": flag,
+                       "render": about(any.clone(), "also answer with a picture: arguments of render, or {}")}), &["commands"])),
+        ("render", "Picture of the scene; several views or times are tiled.".into(),
+         object(json!({"views": about(ids.clone(), "iso (default) iso_back front back left right top bottom camera:<id>"), "times": about(list.clone(), "seconds of the animation"),
+                       "eye": list, "target": list, "fov": number, "objects": about(ids.clone(), "frame these"), "isolate": about(flag.clone(), "hide all but `objects`"),
+                       "quality": about(one_of(&["draft", "low", "medium", "high"]), "draft (default): plain colours at once, to check shapes; high: materials, light and shadows, to judge the look"),
+                       "style": one_of(&["shaded", "edges", "wireframe"]), "grid": flag, "width": whole, "height": whole, "path": about(text.clone(), "also write this .png")}), &[])),
         ("validate", "Find problems: open or non-manifold edges, inside-out or self-intersecting solids, floating parts, broken recipes.".into(),
-         object(json!({"objects": {"type": "array", "items": {"type": "string"}}, "time": time}), &[])),
-        ("history", "Transactions and pending proposals. action: list (default), undo, redo, rollback (to a transaction id, 0 = start), or proposal (outcome of a proposal; `wait` seconds for a decision). You can only undo your own work.".into(),
-         object(json!({"action": {"type": "string", "enum": ["list", "undo", "redo", "rollback", "proposal"]},
-                       "id": {"type": "integer"}, "wait": {"type": "integer", "maximum": 50}}), &[])),
-        ("file", "Projects and exchange formats. action: new, open, save (.forma), import (glb gltf obj stl), export (glb with animation, obj, stl, or mp4 video of the timeline).".into(),
-         object(json!({"action": {"type": "string", "enum": ["new", "open", "save", "import", "export"]},
-                       "path": {"type": "string", "description": "Absolute path"}, "overwrite": {"type": "boolean"},
-                       "name": {"type": "string", "description": "import: name for the result"},
-                       "objects": {"type": "array", "items": {"type": "string"}, "description": "export: only these"},
-                       "camera": {"type": "string", "description": "mp4: id of a camera; default: the first one, or a view of everything"},
-                       "width": {"type": "integer"}, "height": {"type": "integer"}, "fps": {"type": "integer"}}), &["action"])),
+         object(json!({"objects": ids, "time": time}), &[])),
+        ("history", "list (default), undo, redo, rollback (to transaction `id`, 0 = start) or proposal (outcome of proposal `id`; `wait` up to 50 seconds). You can only undo your own work.".into(),
+         object(json!({"action": one_of(&["list", "undo", "redo", "rollback", "proposal"]), "id": whole, "wait": whole}), &[])),
+        ("file", "new, open, save (project), import (glb gltf obj stl), export (glb with animation, obj, stl, or mp4 video of the timeline). Paths are absolute.".into(),
+         object(json!({"action": one_of(&["new", "open", "save", "import", "export"]), "path": text, "overwrite": flag, "name": about(text.clone(), "for an import"),
+                       "objects": about(ids.clone(), "export only these"), "camera": about(text.clone(), "mp4: id of a camera"), "width": whole, "height": whole, "fps": whole}), &["action"])),
     ]
 }
 
@@ -165,7 +164,7 @@ impl Default for RenderArgs {
             objects: vec![],
             isolate: false,
             style: "shaded".into(),
-            quality: "high".into(),
+            quality: "draft".into(),
             grid: false,
             fov: 35.0,
             width: 800,
@@ -175,13 +174,22 @@ impl Default for RenderArgs {
     }
 }
 
-/// A camera that sees a whole box from a direction.
+/// A camera that sees a whole box from a direction, as close as it can.
 pub fn framed((min, max): (Vec3, Vec3), (w, h): (u32, u32), fov: f32, dir: Vec3, target: Option<Vec3>) -> Camera {
-    let radius = ((max - min).length() / 2.0).max(1e-3);
-    let narrow = (w as f32 / h as f32).min(1.0);
-    let distance = radius / ((fov.to_radians() / 2.0).tan() * narrow).atan().sin() * 1.05;
     let target = target.unwrap_or((min + max) / 2.0);
-    Camera { eye: (target + dir.normalize() * distance).into(), target: target.into(), fov, ..Default::default() }
+    let back = dir.normalize();
+    let side = Vec3::Z.cross(back).normalize_or(Vec3::X);
+    let tall = (fov.to_radians() / 2.0).tan();
+    let (tall, wide) = (Vec3::cross(back, side) / tall, side / (tall * w as f32 / h as f32));
+    let corner = |i: usize| Vec3::new(if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z }) - target;
+    let distance = (0..8).map(corner).map(|c| c.dot(back) + c.dot(tall).abs().max(c.dot(wide).abs())).fold(1e-3, f32::max);
+    Camera { eye: (target + back * distance * 1.08).into(), target: target.into(), fov, ..Default::default() }
+}
+
+/// What one moment looks like.
+enum Look {
+    Draft(Vec<Arc<draft::Part>>),
+    Real(Value),
 }
 
 pub fn render(app: &App, args: Value) -> Result<Value> {
@@ -192,40 +200,49 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
     }
     let (w, h) = (a.width.clamp(64, 2048), a.height.clamp(64, 2048));
     let fov = a.fov.clamp(5.0, 120.0);
+    // The graphics card draws what a draft does not show.
+    let draft = a.quality == "draft" && a.style != "wireframe" && !a.grid;
+    let quality = if a.quality == "draft" { "low" } else { &a.quality };
     let mut bounds: Option<(glam::DVec3, glam::DVec3)> = None;
+    let mut errors = serde_json::Map::new();
     let mut moments = vec![];
     for time in &times {
-        let mut s = app.session();
-        let mut scene = s.view(None, *time)?;
-        let doc = s.moment(*time)?;
-        let pass = s.evaluator().pass(&doc)?;
-        let framed: Vec<String> = if a.objects.is_empty() {
-            scene["objects"].as_array().unwrap().iter().filter_map(|o| o["id"].as_str().map(String::from)).collect()
-        } else {
-            a.objects.clone()
+        let (ev, doc) = {
+            let s = app.session();
+            (s.evaluator().clone(), s.moment(*time)?)
         };
-        for id in &framed {
-            if let Some((lo, hi)) = forma_core::inspect::world_bounds(&pass, id)? {
-                bounds = Some(bounds.map_or((lo, hi), |(x, y)| (x.min(lo), y.max(hi))));
+        let pass = ev.pass(&doc)?;
+        let shown = || doc.objects.iter().filter(|(id, o)| matches!(o.kind, Kind::Mesh { .. }) && doc.shown(id)).map(|o| o.0);
+        for id in if a.objects.is_empty() { shown().collect() } else { a.objects.iter().collect::<Vec<_>>() } {
+            match forma_core::inspect::world_bounds(&pass, id) {
+                Ok(Some((lo, hi))) => bounds = Some(bounds.map_or((lo, hi), |(x, y)| (x.min(lo), y.max(hi)))),
+                Ok(None) => {}
+                Err(e) if !a.objects.is_empty() => return Err(e),
+                Err(e) => { errors.insert(id.clone(), json!(format!("{e:#}"))); }
             }
         }
         let cameras = a.views.iter().map(|v| {
             let Some(id) = v.strip_prefix("camera:") else { return Ok(None) };
-            let forma_core::doc::Kind::Camera(c) = &pass.doc.object(id)?.kind else { bail!("'{id}' is not a camera") };
+            let Kind::Camera(c) = &pass.doc.object(id)?.kind else { bail!("'{id}' is not a camera") };
             Ok(Some((pass.world(id)?, c.clone())))
         }).collect::<Result<Vec<_>>>()?;
-        if a.isolate && !a.objects.is_empty() {
-            let keep: std::collections::BTreeSet<String> = a.objects.iter().flat_map(|o| pass.doc.subtree(o)).collect();
+        let only: Option<BTreeSet<String>> = (a.isolate && !a.objects.is_empty()).then(|| a.objects.iter().flat_map(|o| pass.doc.subtree(o)).collect());
+        if draft {
+            moments.push((Look::Draft(draft::parts(&pass, only.as_ref(), &app.drafts)), cameras));
+            continue;
+        }
+        let mut scene = app.session().view(None, *time)?;
+        if let Some(keep) = only {
             scene["objects"].as_array_mut().unwrap().retain(|o| o["id"].as_str().is_some_and(|id| keep.contains(id)));
         }
-        scene["options"] = json!({"grid": a.grid, "wireframe": a.style == "wireframe", "edges": a.style == "edges", "quality": a.quality});
-        moments.push((scene, cameras));
+        scene["options"] = json!({"grid": a.grid, "wireframe": a.style == "wireframe", "edges": a.style == "edges", "quality": quality});
+        moments.push((Look::Real(scene), cameras));
     }
     let (min, max) = bounds.map(|(a, b)| (a.as_vec3(), b.as_vec3())).context("nothing visible to render")?;
     let center = (min + max) / 2.0;
     let radius = ((max - min).length() / 2.0).max(1e-3);
     let mut tiles = vec![];
-    for (scene, cameras) in &moments {
+    for (look, cameras) in &moments {
         let mut seen = vec![];
         for (view, camera) in a.views.iter().zip(cameras) {
             let camera = if let Some((m, c)) = camera {
@@ -258,18 +275,23 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
             };
             seen.push(camera);
         }
-        tiles.extend(app.render(scene, &seen, w, h)?);
+        match look {
+            Look::Draft(parts) => tiles.extend(draft::draw(parts, &seen, w, h, (min, max))),
+            Look::Real(scene) => tiles.extend(app.render(scene, &seen, w, h)?.into_iter().map(|t| t.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect())),
+        }
     }
     let cols = (tiles.len() as f32).sqrt().ceil() as u32;
     let rows = (tiles.len() as u32).div_ceil(cols);
-    let mut img = image::RgbaImage::new(cols * w, rows * h);
-    for (i, t) in tiles.into_iter().enumerate() {
-        let t = image::RgbaImage::from_raw(w, h, t).context("renderer returned a wrong size")?;
-        image::imageops::replace(&mut img, &t, (i as u32 % cols * w) as i64, (i as u32 / cols * h) as i64);
+    let (tw, th) = (cols * w, rows * h);
+    let mut img = vec![[0u8; 3]; (tw * th) as usize];
+    for (i, t) in tiles.iter().enumerate() {
+        let (x, y) = (i as u32 % cols * w, i as u32 / cols * h);
+        for (row, line) in t.chunks(w as usize).enumerate() {
+            let at = ((y + row as u32) * tw + x) as usize;
+            img[at..at + w as usize].copy_from_slice(line);
+        }
     }
-    let (tw, th) = img.dimensions();
-    let rgb: Vec<u8> = img.as_raw().as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let png = forma_core::io::image::encode(tw, th, &rgb, image::ExtendedColorType::Rgb8)?;
+    let png = forma_core::io::image::encode(tw, th, img.as_flattened(), image::ExtendedColorType::Rgb8)?;
     let when = if a.times.is_empty() { String::new() } else { format!(" at {:?} s, all views of a moment together", a.times) };
     let mut note = format!("views (left to right, top to bottom): {}{when}; framed box {min} to {max}", a.views.join(", "));
     if let Some(p) = a.path {
@@ -279,14 +301,14 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
         if p.exists() {
             bail!("{} already exists", p.display());
         }
-        forma_core::io::write(&p, &png)?;
+        forma_core::io::write(&p, &png, false)?;
         note += &format!("; written to {}", p.display());
     }
-    for (scene, _) in &moments {
-        if scene["errors"].as_object().is_some_and(|e| !e.is_empty()) {
-            note += &format!("; not drawn because of errors: {}", scene["errors"]);
-            break;
-        }
+    if !errors.is_empty() {
+        note += &format!("; not drawn because of errors: {}", Value::from(errors));
+    }
+    if draft {
+        note += "; a draft: quality high shows materials, light and shadows";
     }
     Ok(json!([{"type": "image", "data": BASE64_STANDARD.encode(png), "mimeType": "image/png"}, {"type": "text", "text": note}]))
 }

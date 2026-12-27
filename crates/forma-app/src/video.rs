@@ -99,7 +99,7 @@ pub fn export(app: &App, params: Value) -> Result<Value> {
     drop(send);
     drop(guard);
     let bytes = encoder.join().map_err(|_| anyhow::anyhow!("the video encoder failed"))??;
-    forma_core::io::write(&a.path, &bytes)?;
+    forma_core::io::write(&a.path, &bytes, false)?;
     Ok(json!({"status": "exported", "path": a.path, "bytes": bytes.len(), "frames": count, "fps": fps, "size": [w, h],
               "camera": camera, "seconds_needed": started.elapsed().as_secs_f32().round()}))
 }

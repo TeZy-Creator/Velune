@@ -1,6 +1,6 @@
 use super::*;
 use crate::doc::euler;
-use crate::mesh::{Edges, Face, Ring, Tagger, Use};
+use crate::mesh::{Edges, Face, each, Ring, Tagger, Use};
 use crate::op::{BoolMode, V2};
 use crate::select::Select;
 use glam::{DAffine3, DMat3, DQuat};
@@ -192,7 +192,7 @@ fn polygons(solid: &Manifold, (list, ends, of): &(Vec<u32>, Vec<u32>, Vec<u32>),
             None => tris.iter().map(|&t| Face { v: (0..3).map(|k| from(3 * t as usize + k)).collect(), attr: attr.clone() }).collect(),
         }
     };
-    let faces: Vec<Vec<Face>> = ends.par_iter().enumerate().with_min_len(256).map(merge).collect();
+    let faces: Vec<Vec<Face>> = each(ends.len(), list.len(), |k| merge((k, &ends[k])));
     m.faces = faces.into_iter().flatten().collect();
     m.clean();
     m
@@ -239,7 +239,7 @@ pub fn boolean(names: &[&str], inputs: &[Arc<Mesh>], mode: BoolMode) -> Result<M
     }
     // Solids that are known not to cross themselves go straight to the fast engine. `Auto` would prove it with
     // exact arithmetic again before every single cut, which takes far longer than the cut.
-    let clean = inputs.par_iter().all(|m| m.clean || m.is_closed() && contact::apart_from_itself(m));
+    let clean = inputs.iter().all(|m| m.clean || m.is_closed() && contact::apart_from_itself(m));
     let engine = if clean { BooleanEngine::Exact } else { BooleanEngine::Auto };
     // Tools that keep clear of each other act as one: a hundred holes for the price of one cut.
     let together = clean && mode != BoolMode::Intersection && inputs.len() > 2

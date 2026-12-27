@@ -2,7 +2,7 @@ use super::generate::grid;
 use super::*;
 use glam::DMat3;
 use crate::doc::euler;
-use crate::mesh::{CHUNK, Lists};
+use crate::mesh::{CHUNK, Lists, each};
 use crate::op::{Axis, Blob, Brush, Deform, Stroke, V2};
 use crate::select::Select;
 use manifold_rust::linalg::Vec3;
@@ -432,7 +432,7 @@ pub fn displace(input: &Mesh, select: &Select, strength: f64, feature: f64, octa
     let mut m = input.clone();
     let verts = super::verts(select, input)?;
     let by = |&v: &u32| normals[v as usize] * strength * fbm(input.pos[v as usize] / feature, octaves, seed, false);
-    let moves: Vec<DVec3> = verts.par_iter().with_min_len(1024).map(by).collect();
+    let moves = each(verts.len(), verts.len() * 8, |i| by(&verts[i]));
     verts.iter().zip(moves).for_each(|(&v, d)| m.pos[v as usize] += d);
     Ok(m)
 }

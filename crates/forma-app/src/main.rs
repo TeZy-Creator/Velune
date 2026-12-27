@@ -3,6 +3,7 @@
 mod app;
 #[cfg(feature = "desktop")]
 mod desktop;
+mod draft;
 mod http;
 mod mcp;
 mod tools;
@@ -84,8 +85,11 @@ fn main() -> Result<()> {
     if let Some(p) = &args.policy {
         app.human("policy", serde_json::json!({"mode": p, "ask": ["open"]}))?;
     }
-    // The server mostly waits; geometry has its own threads.
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    // The server mostly waits; geometry has its own threads. One agent over a pipe needs no threads at all.
+    let runtime = match args.command.as_deref() {
+        Some("mcp") => tokio::runtime::Builder::new_current_thread().enable_all().build()?,
+        _ => tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?,
+    };
     match args.command.as_deref() {
         Some("mcp") => {
             // Alone there is nobody to ask, so only an explicit policy restricts the agent.

@@ -95,7 +95,7 @@ pub fn save(path: &Path, doc: &Document, base: &Document, history: Vec<Record>, 
     for (k, i) in ev.images.lock().unwrap().iter().filter(|(k, _)| text.contains(k.as_str())) {
         file.images.insert(k.clone(), BASE64_STANDARD.encode(image::png(image::SIZE, image::SIZE, i)?));
     }
-    super::write(path, &serde_json::to_vec(&file)?)
+    super::write(path, &serde_json::to_vec(&file)?, true)
 }
 
 pub fn load(path: &Path, ev: &Evaluator) -> Result<File> {

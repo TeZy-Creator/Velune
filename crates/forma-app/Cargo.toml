@@ -31,6 +31,7 @@ getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rmcp = { version = "3.17", default-features = false, features = ["server", "base64", "transport-io", "transport-streamable-http-server"] }
 rust-embed = "8"
+rayon = "1"
 mimalloc = { version = "0.1", default-features = false }
 mp4 = "0.14"
 openh264 = "0.9"

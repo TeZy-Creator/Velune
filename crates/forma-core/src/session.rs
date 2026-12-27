@@ -437,7 +437,14 @@ impl Session {
         }
         let pass = self.ev.pass(&doc)?;
         let before = self.ev.pass(base)?;
+        let calm = base.params == doc.params;
         for (id, o) in &doc.objects {
+            // What nobody touched and depends on nothing else is as good or bad as it was.
+            if calm && o.parent.is_none() && o.attach.is_none() && base.objects.get(id).is_some_and(|b| Arc::ptr_eq(b, o))
+                && !matches!(&o.kind, Kind::Mesh { nodes, .. } if nodes.iter().any(|n| n.op_name() == "object"))
+            {
+                continue;
+            }
             pass.world(id)?;
             let broken = matches!(o.kind, Kind::Mesh { .. }).then(|| pass.object(id).err()).flatten();
             // A person may still work around an object that was already broken.

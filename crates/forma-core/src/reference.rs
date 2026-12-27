@@ -191,7 +191,7 @@ Any number can be "=expression" over parameters. In lists, {"for":"i","count":24
 
 Work like this
 1. scene (what exists), then apply [commands]: one undoable transaction, all or nothing. It answers with sizes and problems.
-2. render and look. 3. validate. 4. Fix the wrong step with update_node instead of adding corrections.
+2. render and look (a draft, at once; quality:"high" shows materials and light). 3. validate. 4. Fix the wrong step with update_node instead of adding corrections.
 Prefer few apply calls with many commands. Material and light presets work by name, no set-up needed.
 
 {"label":"Table","commands":[

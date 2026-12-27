@@ -128,28 +128,35 @@ pub fn export(path: &Path, pass: &Pass, only: Option<&[String]>) -> Result<Value
         "obj" => {
             let mtl = path.with_extension("mtl");
             let (o, m) = obj::export(pass, &ids, &mtl.file_name().unwrap_or_default().to_string_lossy())?;
-            write(&mtl, m.as_bytes())?;
+            write(&mtl, m.as_bytes(), false)?;
             (o.into_bytes(), "metres, Y up, polygons kept")
         }
         "stl" => (stl::export(pass, &ids)?, "millimetres, Z up"),
         e => bail!("cannot export .{e}; supported: glb obj stl"),
     };
-    write(path, &bytes)?;
+    write(path, &bytes, false)?;
     let mut v = json!({"status": "exported", "path": path, "bytes": bytes.len(), "objects": ids, "units": units});
+    // Whoever exports everything knows what that is.
+    if ids.len() > 40 {
+        v["objects"] = json!(ids.len());
+    }
     if !notes.is_empty() {
         v["notes"] = json!(notes);
     }
     Ok(v)
 }
 
-/// Writes beside the target first, so that a crash never leaves half a file.
-pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Writes beside the target first, so that a crash never leaves half a file. `safe` also waits until the disk has it,
+/// for what cannot be made again.
+pub fn write(path: &Path, bytes: &[u8], safe: bool) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let go = || -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        if safe {
+            f.sync_all()?;
+        }
         std::fs::rename(&tmp, path)
     };
     go().with_context(|| format!("cannot write {}", path.display()))

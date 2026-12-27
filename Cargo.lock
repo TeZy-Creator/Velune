@@ -1124,6 +1124,7 @@ dependencies = [
  "mimalloc",
  "mp4",
  "openh264",
+ "rayon",
  "rfd",
  "rmcp",
  "rust-embed",

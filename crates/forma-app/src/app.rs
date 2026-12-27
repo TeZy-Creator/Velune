@@ -25,6 +25,7 @@ pub struct App {
     pub changed: watch::Sender<(u64, u64)>,
     activity: Mutex<VecDeque<Activity>>,
     renderer: Mutex<Option<Headless>>,
+    pub drafts: Mutex<crate::draft::Known>,
 }
 
 impl Default for App {
@@ -34,6 +35,7 @@ impl Default for App {
             changed: watch::Sender::new((0, 0)),
             activity: Default::default(),
             renderer: Default::default(),
+            drafts: Default::default(),
         }
     }
 }
@@ -124,12 +126,13 @@ impl App {
         Ok(())
     }
 
-    /// Starts the graphics card in the background: an agent that builds something will want to see it.
+    /// Starts the graphics card while an agent thinks about its next step, because that takes most of a second.
     pub fn warm_up(self: &std::sync::Arc<Self>) {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let app = self.clone();
         ONCE.call_once(|| {
             std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
                 if let Ok(mut r) = app.renderer() {
                     // An empty picture builds everything that does not depend on the scene.
                     let _ = r.as_mut().unwrap().pixels(&Camera::default(), 64, 64);
