@@ -1,4 +1,4 @@
-// Shared state and the connection to the FORMA core. The core owns the document; the UI only mirrors it.
+// Shared state and the connection to the Velune core. The core owns the document; the UI only mirrors it.
 export const $ = (q, el = document) => el.querySelector(q);
 export const $$ = (q, el = document) => [...el.querySelectorAll(q)];
 
@@ -45,7 +45,7 @@ export const primary = () => S.objects.at(-1);
 export const object = (id = primary()) => S.doc.objects[id];
 export const isMesh = (id = primary()) => object(id)?.kind === "mesh";
 
-async function request(path, body, method = "POST") {
+export async function request(path, body, method = "POST") {
   const r = await fetch(path, {
     method, headers: { Authorization: `Bearer ${sessionStorage.token}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -83,6 +83,17 @@ export const onSync = (f) => listeners.push(f);
 export const refresh = () => listeners.forEach((f) => f());
 
 let syncing = null, again = false;
+/** Revision of the document that S.doc holds, if it is the scene at rest. */
+let known = null;
+/** Puts the changed objects into the known ones. Objects that stay the same stay the same JS objects. */
+function merge({ document: doc, gone }) {
+  if (!gone) return doc;
+  const objects = { ...S.doc.objects };
+  gone.forEach((id) => delete objects[id]);
+  const grown = Object.keys(doc.objects).some((id) => !(id in objects));
+  Object.assign(objects, doc.objects);
+  return { ...doc, objects: grown ? Object.fromEntries(Object.entries(objects).sort(([a], [b]) => (a < b ? -1 : 1))) : objects };
+}
 /** Fetches document and view. Calls during a running sync are folded into one more. */
 export function sync(load) {
   if (load) sync.load = load;
@@ -91,8 +102,9 @@ export function sync(load) {
     do {
       again = false;
       const time = S.time;
-      const d = await api("document", time === null ? null : { time });
-      Object.assign(S, { rev: d.rev, doc: d.document, history: d.history, policy: d.policy, file: d.file, unsaved: d.unsaved });
+      const d = await api("document", time === null ? (known === null ? null : { since: known }) : { time });
+      known = time === null ? d.rev : null;
+      Object.assign(S, { rev: d.rev, doc: merge(d), history: d.history, policy: d.policy, file: d.file, unsaved: d.unsaved });
       if (S.preview && !S.history.proposals.some((p) => p.id === S.preview)) S.preview = null;
       const view = await api("view", S.preview ? { proposal: S.preview } : time === null ? null : { time });
       if (S.time !== time) { again = true; continue; }
@@ -106,6 +118,11 @@ export function sync(load) {
     } while (again);
   })().finally(() => (syncing = null)));
 }
+/** Syncs unless this revision is on screen already: a change is announced twice, by its answer and by the events. */
+export async function catchUp(rev) {
+  await syncing?.catch(() => {});
+  if (!(S.rev >= rev)) await sync();
+}
 
 const PLACE = ["cmd", "id", "position", "rotation", "scale", "look_at", "light", "camera", "visible"];
 /** Whether a command only changes values that can be keyed. */
@@ -118,7 +135,7 @@ const keyable = (c) => ["transform_objects", "set_environment"].includes(c.cmd) 
 export async function apply(commands, label, gesture) {
   if (S.time !== null && commands.length && commands.every(keyable)) commands = [{ cmd: "pose", t: +S.time.toFixed(3), commands }];
   const r = await api("apply", { commands, label, gesture });
-  await sync();
+  await catchUp(r.rev);
   return r;
 }
 export const act = (commands, label) => attempt(() => apply([commands].flat(), label));

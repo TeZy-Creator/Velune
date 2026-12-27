@@ -1108,82 +1108,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forma-app"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "dirs 6.0.0",
- "forma-core",
- "forma-render",
- "forma-texture",
- "getrandom 0.3.4",
- "glam",
- "image",
- "mimalloc",
- "mp4",
- "openh264",
- "rayon",
- "rfd",
- "rmcp",
- "rust-embed",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tokio",
- "ureq",
-]
-
-[[package]]
-name = "forma-core"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bytemuck",
- "damascene-fonts-roboto",
- "earcut",
- "forma-texture",
- "glam",
- "gltf",
- "image",
- "manifold-rust",
- "mimalloc",
- "rayon",
- "rustc-hash 2.1.5",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "smallvec",
- "ttf-parser",
-]
-
-[[package]]
-name = "forma-render"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "console_error_panic_hook",
- "forma-texture",
- "glam",
- "image",
- "pollster 0.4.0",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "wgpu",
-]
-
-[[package]]
-name = "forma-texture"
-version = "0.3.0"
-
-[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4655,6 +4579,82 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "velune-app"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "dirs 6.0.0",
+ "getrandom 0.3.4",
+ "glam",
+ "image",
+ "mimalloc",
+ "mp4",
+ "openh264",
+ "rayon",
+ "rfd",
+ "rmcp",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "ureq",
+ "velune-core",
+ "velune-render",
+ "velune-texture",
+]
+
+[[package]]
+name = "velune-core"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytemuck",
+ "damascene-fonts-roboto",
+ "earcut",
+ "glam",
+ "gltf",
+ "image",
+ "manifold-rust",
+ "mimalloc",
+ "rayon",
+ "rustc-hash 2.1.5",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "ttf-parser",
+ "velune-texture",
+]
+
+[[package]]
+name = "velune-render"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "console_error_panic_hook",
+ "glam",
+ "image",
+ "pollster 0.4.0",
+ "serde",
+ "serde_json",
+ "velune-texture",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
+name = "velune-texture"
+version = "0.4.0"
 
 [[package]]
 name = "version-compare"

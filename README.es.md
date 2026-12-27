@@ -1,4 +1,4 @@
-# FORMA
+# Velune
 
 Modelado y animación 3D donde personas y agentes de IA trabajan en el mismo proyecto, con las mismas herramientas y al mismo tiempo.
 
@@ -18,10 +18,10 @@ Modelado y animación 3D donde personas y agentes de IA trabajan en el mismo pro
 
 ## Empezar
 
-Descarga el instalador en [Releases](../../releases), abre `examples/walker.forma` y pulsa `P`.
+Descarga el instalador en [Releases](../../releases), abre `examples/walker.velune` y pulsa `P`.
 Con `A` abres la línea de tiempo y con `Ctrl K` haces cualquier otra cosa.
 
-Para conectar Claude Code: `claude mcp add forma -- "ruta\a\forma.exe" mcp`
+Para conectar Claude Code: `claude mcp add velune -- "ruta\a\velune.exe" mcp`
 
 ## Lo que falta
 

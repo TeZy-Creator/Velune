@@ -1,0 +1,237 @@
+//! Local HTTP: the UI and its API (human token), MCP and the stdio bridge (agent token).
+//! Loopback only. The two tokens are what keeps an agent from acting as the person.
+use crate::app::{App, home};
+use crate::{mcp, tools};
+use anyhow::Result;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router, middleware};
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
+use rayon::prelude::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../ui"]
+struct Ui;
+
+pub struct Started {
+    pub port: u16,
+    /// UI address including the human token.
+    pub url: String,
+    pub agent_token: String,
+}
+
+#[derive(Clone)]
+struct Token(Arc<str>);
+
+fn random_token() -> Result<String> {
+    let mut b = [0u8; 24];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+pub async fn start(app: Arc<App>, port: Option<u16>) -> Result<Started> {
+    let note = home()?.join("instance.json");
+    // The agent token and port stay the same between runs so that HTTP clients can be configured once.
+    let old: Option<Value> = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let agent_token = match old.as_ref().and_then(|v| v["token"].as_str()) {
+        Some(t) if t.len() == 48 => t.to_string(),
+        _ => random_token()?,
+    };
+    let human_token = random_token()?;
+    let listener = match port {
+        Some(p) => tokio::net::TcpListener::bind(("127.0.0.1", p)).await?,
+        None => match tokio::net::TcpListener::bind(("127.0.0.1", 7341)).await {
+            Ok(l) => l,
+            Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?,
+        },
+    };
+    let port = listener.local_addr()?.port();
+
+    let server = mcp::Server { app: app.clone(), join: false };
+    let service = StreamableHttpService::new(move || Ok(server.clone()), Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
+    let guard = |t: &str| middleware::from_fn_with_state(Token(t.into()), check_token);
+    let agents = Router::new().route_service("/mcp", service).route("/agent", post(agent)).layer(guard(&agent_token));
+    let people = Router::new()
+        .route("/api/{method}", post(api))
+        .route("/meshes", post(meshes))
+        .route("/image/{id}", get(picture))
+        .route("/texture/{name}", get(texture))
+        .route("/clip", get(clip))
+        .route("/events", get(events))
+        .route("/render", post(render))
+        .route("/pick", post(pick))
+        .route("/info", get(info))
+        .layer(guard(&human_token));
+    let router = agents
+        .merge(people)
+        .route("/ping", get(|| async { "velune" }))
+        .fallback(get(asset))
+        .layer(middleware::from_fn(check_host))
+        .layer(DefaultBodyLimit::max(256 << 20))
+        .with_state(app);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    std::fs::write(&note, json!({"port": port, "token": agent_token, "pid": std::process::id()}).to_string())?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&note, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(Started { port, url: format!("http://127.0.0.1:{port}/#{human_token}"), agent_token })
+}
+
+/// A web page elsewhere can point its own domain at 127.0.0.1; the Host header gives it away.
+async fn check_host(r: Request, next: Next) -> Response {
+    let host = r.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    match host.rsplit_once(':').map_or(host, |(h, _)| h) {
+        "127.0.0.1" | "localhost" => next.run(r).await,
+        _ => StatusCode::FORBIDDEN.into_response(),
+    }
+}
+
+async fn check_token(State(Token(want)): State<Token>, headers: HeaderMap, r: Request, next: Next) -> Response {
+    let got = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("");
+    let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
+    if same { next.run(r).await } else { (StatusCode::UNAUTHORIZED, Json(json!({"error": "wrong or missing token"}))).into_response() }
+}
+
+fn answer(r: Result<Value>) -> Response {
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e:#}")}))).into_response(),
+    }
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+async fn api(State(app): State<Arc<App>>, Path(method): Path<String>, body: Bytes) -> Response {
+    let run = move || {
+        let params = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body)? };
+        app.human(&method, params)
+    };
+    answer(blocking(run).await)
+}
+
+#[derive(Deserialize)]
+struct AgentCall {
+    agent: String,
+    tool: String,
+    #[serde(default)]
+    args: Value,
+}
+
+async fn agent(State(app): State<Arc<App>>, Json(c): Json<AgentCall>) -> Response {
+    answer(tools::call(app, &c.agent, &c.tool, c.args).await.map(|v| json!({"content": v})))
+}
+
+/// Several meshes in one answer: for each its length (u32) and its bytes. Hundreds of requests would take longer than the work.
+async fn meshes(State(app): State<Arc<App>>, Json(keys): Json<Vec<String>>) -> Response {
+    let found: Option<Vec<_>> = {
+        let s = app.session();
+        keys.iter().map(|k| s.mesh(k)).collect()
+    };
+    let Some(found) = found else { return StatusCode::NOT_FOUND.into_response() };
+    let make = move || {
+        let all: Vec<Vec<u8>> = found.par_iter().map(|m| m.bytes()).collect();
+        Ok(all.iter().flat_map(|b| [&(b.len() as u32).to_le_bytes()[..], b].concat()).collect::<Vec<u8>>())
+    };
+    match blocking(make).await {
+        Ok(b) => ([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response(),
+        Err(e) => answer(Err(e)),
+    }
+}
+
+async fn clip(State(app): State<Arc<App>>) -> Response {
+    match blocking(move || app.clip()).await {
+        Ok(b) => ([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response(),
+        Err(e) => answer(Err(e)),
+    }
+}
+
+/// Built-in textures are made here, on all cores, and once per run; the browser would need many times longer.
+async fn texture(Path(name): Path<String>) -> Response {
+    static MADE: std::sync::Mutex<Vec<(String, Bytes)>> = std::sync::Mutex::new(vec![]);
+    let find = |n: &str| MADE.lock().unwrap().iter().find(|t| t.0 == n).map(|t| t.1.clone());
+    let made = match find(&name) {
+        Some(t) => Some(t),
+        None => blocking(move || {
+            let t = velune_texture::generate(&name).map(Bytes::from);
+            MADE.lock().unwrap().extend(t.clone().map(|t| (name, t)));
+            Ok(t)
+        }).await.ok().flatten(),
+    };
+    match made {
+        Some(t) => ([(header::CONTENT_TYPE, "application/octet-stream")], t).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Raw RGBA of a picture used by a material.
+async fn picture(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let found = app.session().evaluator().images.lock().unwrap().get(&id).cloned();
+    match found {
+        Some(i) => ([(header::CONTENT_TYPE, "application/octet-stream")], i.to_vec()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Since {
+    rev: u64,
+    activity: u64,
+}
+
+/// Long poll: answers as soon as the document or agent activity moves past what the UI knows.
+async fn events(State(app): State<Arc<App>>, Query(s): Query<Since>) -> Response {
+    let mut rx = app.changed.subscribe();
+    let news = rx.wait_for(|c| c.0 != s.rev || c.1 > s.activity);
+    let _ = tokio::time::timeout(Duration::from_secs(25), news).await;
+    let rev = app.session().rev;
+    Json(json!({"rev": rev, "activity": app.activity_since(s.activity)})).into_response()
+}
+
+/// Same picture tool agents have, for people who want a file.
+async fn render(State(app): State<Arc<App>>, Json(args): Json<Value>) -> Response {
+    answer(blocking(move || tools::render(&app, args)).await)
+}
+
+async fn pick(Json(a): Json<Value>) -> Response {
+    #[cfg(feature = "desktop")]
+    return answer(crate::desktop::pick(&a).await);
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = a;
+        answer(Err(anyhow::anyhow!("no file dialogs here; type a path")))
+    }
+}
+
+/// What a person needs to connect an agent.
+async fn info() -> Response {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "velune".into());
+    Json(json!({"exe": exe, "version": env!("CARGO_PKG_VERSION")})).into_response()
+}
+
+async fn asset(r: Request) -> Response {
+    let path = match r.uri().path().trim_start_matches('/') {
+        "" => "index.html",
+        p => p,
+    };
+    let Some(f) = Ui::get(path) else { return StatusCode::NOT_FOUND.into_response() };
+    let kind = match path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    let csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'";
+    ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::CONTENT_SECURITY_POLICY, csp)], f.data).into_response()
+}

@@ -1,4 +1,4 @@
-# FORMA
+# Velune
 
 3D modeling and animation where people and AI agents work on the same project, with the same tools, at the same time.
 
@@ -27,21 +27,21 @@ Needs Rust 1.99+ and, for the viewport, `rustup target add wasm32-unknown-unknow
 [Tauri system packages](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
-bash scripts/build-viewport.sh       # once, and after changes to forma-render
-cargo run --release -p forma-app     # desktop app; add a .forma file to open it
+bash scripts/build-viewport.sh       # once, and after changes to velune-render
+cargo run --release -p velune-app     # desktop app; add a .velune file to open it
 cargo test --workspace
 ```
 
-Try `examples/walker.forma` (animated), `examples/cafe.forma` and `examples/lighthouse.forma`. Installer: `cd crates/forma-app && npx @tauri-apps/cli@2 build`.
+Try `examples/walker.velune` (animated), `examples/cafe.velune` and `examples/lighthouse.velune`. Installer: `cd crates/velune-app && npx @tauri-apps/cli@2 build`.
 
 ## Connect an agent
 
 ```sh
-claude mcp add forma -- /path/to/forma mcp
+claude mcp add velune -- /path/to/velune mcp
 ```
 
 With the app open, the agent works in your window. Without it, the agent works alone (rendering included) and can save a
-project for you to open. `forma serve` runs without a window and offers the UI to a browser on the same machine.
+project for you to open. `velune serve` runs without a window and offers the UI to a browser on the same machine.
 
 ## Controls
 
@@ -61,7 +61,7 @@ Drag a label to change its number. Click a mark in the history bar to go back to
 
 ## Speed
 
-Milliseconds on a 4-core desktop from 2015 (`cargo run --release -p forma-core --example perf`):
+Milliseconds on a 4-core desktop from 2015 (`cargo run --release -p velune-core --example perf`):
 
 | | 0.2.0 | 0.3.0 |
 |---|--:|--:|
@@ -84,4 +84,4 @@ How it works and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer.
 
 Text uses Roboto Bold (Apache-2.0). Booleans use manifold-rust (Apache-2.0). Video uses OpenH264 (BSD-2-Clause), built from
-source: H.264 is patented in some countries, so check that before you sell FORMA itself.
+source: H.264 is patented in some countries, so check that before you sell Velune itself.

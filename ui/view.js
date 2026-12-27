@@ -1,6 +1,6 @@
 // The 3D view: camera, picking, gizmos and direct manipulation.
-import init, { Viewport } from "./pkg/forma_render.js";
-import { $, $$, h, S, get, toast, attempt, refresh, onSync, primary, object, isMesh, select, setPart, describeFaces, gesture, act, lastNode, freeNodeId, same } from "./state.js";
+import init, { Viewport } from "./pkg/velune_render.js";
+import { $, $$, h, S, get, request, toast, attempt, refresh, onSync, primary, object, isMesh, select, setPart, describeFaces, gesture, act, lastNode, freeNodeId, same } from "./state.js";
 
 const canvas = $("#view"), svg = $("#gizmo");
 const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], COLORS = ["#e5534b", "#6fb04a", "#4a90d9"], HOT = "#ff7a1a";
@@ -87,17 +87,27 @@ export function look(name) {
 /** Loads missing meshes, then shows the scene. False if a mesh vanished because the document moved on. */
 export async function load(view) {
   const keys = [...new Set(view.objects.map((o) => o.mesh))];
-  const fresh = await Promise.all(keys.filter((k) => !vp.hasMesh(k)).map(async (k) => {
-    const r = await get(`/mesh/${k}`);
-    return [k, r.ok ? new Uint8Array(await r.arrayBuffer()) : null];
-  }));
-  if (fresh.some(([, b]) => !b)) return false;
-  fresh.forEach(([k, b]) => vp.setMesh(k, b));
+  if (!(await loadMeshes(keys))) return false;
   await loadPictures(view.materials);
   scene = view;
   draw();
   if (S.eye) camera();
   vp.retainMeshes([...keys, ...(clip?.head.meshes ?? [])]);
+  return true;
+}
+async function loadMeshes(keys) {
+  const missing = keys.filter((k) => !vp.hasMesh(k));
+  while (missing.length) {
+    const some = missing.splice(0, 200), r = await request("/meshes", some);
+    if (!r.ok) return false;
+    const all = new Uint8Array(await r.arrayBuffer()), size = new DataView(all.buffer);
+    let at = 0;
+    for (const k of some) {
+      const n = size.getUint32(at, true);
+      vp.setMesh(k, all.subarray(at + 4, at + 4 + n));
+      at += 4 + n;
+    }
+  }
   return true;
 }
 async function loadPictures(materials) {
@@ -113,12 +123,15 @@ async function loadPictures(materials) {
     if (r.ok) { vp.setImage(id, 512, 512, new Uint8Array(await r.arrayBuffer())); pictures.add(id); }
   }
 }
+/** What the renderer has. Selecting something needs no new scene. */
+let drawn = {};
 function draw() {
   if (player.on) return; // the clip is on screen
-  vp.setScene(JSON.stringify({
-    ...scene, objects: scene.objects.map((o) => ({ ...o, selected: S.mode === "object" && S.tool !== "sculpt" && S.objects.includes(o.id) })),
-    options: { grid: true, wireframe: false, edges: cam.edges || S.mode !== "object", quality: level() },
-  }));
+  const options = { grid: true, wireframe: false, edges: cam.edges || S.mode !== "object", quality: level() };
+  const now = `${options.edges} ${options.quality}`;
+  if (drawn.scene !== scene || drawn.options !== now) vp.setScene(JSON.stringify({ ...scene, options }));
+  drawn = { scene, options: now };
+  vp.setSelected(S.mode === "object" && S.tool !== "sculpt" ? S.objects : []);
   highlight();
 }
 let hover = null;
@@ -143,14 +156,7 @@ async function loadClip() {
   if (!r.ok) throw new Error((await r.json()).error);
   const bytes = new Uint8Array(await r.arrayBuffer()), n = new DataView(bytes.buffer).getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n)));
-  const missing = head.meshes.filter((k) => !vp.hasMesh(k));
-  await Promise.all(Array.from({ length: 12 }, async () => {
-    for (let k; (k = missing.pop());) {
-      const m = await get(`/mesh/${k}`);
-      if (!m.ok) throw new Error("The scene changed; press play again.");
-      vp.setMesh(k, new Uint8Array(await m.arrayBuffer()));
-    }
-  }));
+  if (!(await loadMeshes(head.meshes))) throw new Error("The scene changed; press play again.");
   await loadPictures(head.materials);
   clip = { rev, bytes, head };
 }
@@ -161,6 +167,7 @@ export async function showClip(playing) {
   player.on = true;
   hover = null;
   vp.setHighlight("{}");
+  drawn = {};
   vp.setClip(clip.bytes);
   player.playing = playing;
   scrub(player.t);
@@ -505,6 +512,7 @@ function manipulate(e, g, label, compute) {
     await live.end();
     dragging = false;
     if (last?.then) await last.then();
+    drawn = {};
     draw(); // also undoes the preview if the change was refused
     drawGizmo();
   });

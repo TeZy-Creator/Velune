@@ -1,5 +1,5 @@
 // Start-up, header, history, approvals, command palette and keyboard.
-import { $, $$, h, S, api, get, post, act, apply, attempt, toast, sync, refresh, onSync, primary, object, isMesh, select, setPart, freeNodeId } from "./state.js";
+import { $, $$, h, S, api, get, post, act, apply, attempt, toast, sync, catchUp, refresh, onSync, primary, object, isMesh, select, setPart, freeNodeId } from "./state.js";
 import * as view from "./view.js";
 import * as panels from "./panels.js";
 import * as time from "./timeline.js";
@@ -31,9 +31,9 @@ const POLICIES = { auto: { mode: "auto", ask: ["open"] }, careful: { mode: "auto
 const who = (by) => (by === "human" ? "You" : by.agent);
 
 function header() {
-  $("#filename").textContent = S.file ? S.file.split(/[\\/]/).pop().replace(/\.forma$/, "") : "Untitled";
+  $("#filename").textContent = S.file ? S.file.split(/[\\/]/).pop().replace(/\.(velune|forma)$/, "") : "Untitled";
   $("#unsaved").hidden = !S.unsaved;
-  document.title = `${$("#filename").textContent}${S.unsaved ? " •" : ""} – FORMA`;
+  document.title = `${$("#filename").textContent}${S.unsaved ? " •" : ""} – Velune`;
   seg($("#modes"), MODES, () => S.mode, setMode);
   seg($("#tools"), TOOLS, () => S.tool, setTool);
   $("#policy").value = policyName(S.policy);
@@ -113,7 +113,7 @@ const START = {
   sweep: { path: [[0, 0, 0], [0, 0, 0.6], [0.4, 0, 1], [1, 0, 1]], radius: 0.08, smooth: 8 },
   loft: { sections: [[[-0.5, -0.5, 0], [0.5, -0.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]], [[-0.3, -0.3, 0.6], [0.3, -0.3, 0.6], [0.3, 0.3, 0.6], [-0.3, 0.3, 0.6]], [[-0.4, -0.2, 1], [0.4, -0.2, 1], [0.4, 0.2, 1], [-0.4, 0.2, 1]]], smooth: 6 },
   blob: { shapes: [{ shape: "ellipsoid", center: [0, 0, 0.5], radii: [0.5, 0.4, 0.5] }, { shape: "capsule", a: [0, 0, 0.8], b: [0, 0, 1.3], ra: 0.2, rb: 0.28 }], blend: 0.15 },
-  text: { text: "FORMA", size: 0.5 }, helix: { radius: 0.4, pitch: 0.2, turns: 5, tube: 0.04 },
+  text: { text: "VELUNE", size: 0.5 }, helix: { radius: 0.4, pitch: 0.2, turns: 5, tube: 0.04 },
   terrain: { size: [10, 10], height: 1.5, feature: 5 }, hull: { points: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0.2], [0.5, 0.5, 1]] },
 };
 /** Sensible first values for a step, scaled to the object it is added to. */
@@ -206,8 +206,8 @@ async function save(as = false) {
 async function connect() {
   const i = await (await get("/info")).json(), d = $("#ask");
   d.replaceChildren(h("h3", {}, "Connect an agent"),
-    h("p", {}, "Agents work in this window with you over MCP. For Claude Code, run:"), h("pre", {}, `claude mcp add forma -- "${i.exe}" mcp`), h("p", {}, "For Codex:"), h("pre", {}, `codex mcp add forma -- "${i.exe}" mcp`),
-    h("p", {}, "For other clients, add this to their MCP configuration:"), h("pre", {}, JSON.stringify({ mcpServers: { forma: { command: i.exe, args: ["mcp"] } } }, null, 2)),
+    h("p", {}, "Agents work in this window with you over MCP. For Claude Code, run:"), h("pre", {}, `claude mcp add velune -- "${i.exe}" mcp`), h("p", {}, "For Codex:"), h("pre", {}, `codex mcp add velune -- "${i.exe}" mcp`),
+    h("p", {}, "For other clients, add this to their MCP configuration:"), h("pre", {}, JSON.stringify({ mcpServers: { velune: { command: i.exe, args: ["mcp"] } } }, null, 2)),
     h("div.actions", {}, h("button.go", { onclick: () => d.close() }, "Close")));
   d.onclose = null;
   d.showModal();
@@ -329,9 +329,9 @@ async function follow() {
       const e = await r.json();
       activity(e.activity);
       n = e.activity.at(-1)?.n ?? n;
-      if (e.rev !== S.rev) await sync();
+      await catchUp(e.rev);
     } catch {
-      toast("The connection to FORMA was lost. Trying again…");
+      toast("The connection to Velune was lost. Trying again…");
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
@@ -357,4 +357,4 @@ async function main() {
   view.frame();
   follow();
 }
-main().catch((e) => toast(/token/.test(e.message) ? "This page needs the address FORMA printed when it started." : `FORMA could not start: ${e.message}`));
+main().catch((e) => toast(/token/.test(e.message) ? "This page needs the address Velune printed when it started." : `Velune could not start: ${e.message}`));

@@ -86,11 +86,23 @@ function tree() {
   if (busy(list)) return;
   const kids = {};
   for (const [id, o] of Object.entries(S.doc.objects)) (kids[o.parent ?? ""] ??= []).push(id);
-  const rows = [];
-  const walk = (parent, depth) => (kids[parent] ?? []).forEach((id) => { rows.push(treeRow(id, depth)); walk(id, depth + 1); });
+  const rows = [], next = new Map();
+  const walk = (parent, depth) => (kids[parent] ?? []).forEach((id) => {
+    const looks = `${depth} ${S.objects.includes(id)} ${S.view.errors?.[id]}`, o = S.doc.objects[id], old = known.get(id);
+    const e = old?.o === o && old.looks === looks ? old : { o, looks, row: treeRow(id, depth) };
+    next.set(id, e);
+    rows.push(e.row);
+    walk(id, depth + 1);
+  });
   walk("", 0);
-  fill(list, rows.length ? rows : h("div.note", {}, "Nothing here yet."));
+  known = next;
+  // With thousands of rows it matters to touch only the few that changed.
+  const fresh = rows.filter((r, i) => list.children[i] !== r);
+  if (rows.length && rows.length === list.children.length && fresh.every((r) => !r.isConnected)) rows.forEach((r, i) => list.children[i] !== r && list.children[i].replaceWith(r));
+  else fill(list, rows.length ? rows : h("div.note", {}, "Nothing here yet."));
 }
+/** Rows of the tree with what they were made from. */
+let known = new Map();
 function treeRow(id, depth) {
   const o = S.doc.objects[id], error = S.view.errors?.[id];
   const row = h("div.row.tree", { role: "treeitem", draggable: true, title: error ?? id, style: `padding-left:${10 + depth * 14}px`, "aria-selected": String(S.objects.includes(id)) },

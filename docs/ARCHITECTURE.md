@@ -1,4 +1,4 @@
-# FORMA architecture
+# Velune architecture
 
 ## Idea
 
@@ -15,11 +15,11 @@ it is a **recipe**, a graph of steps that stay editable. Extruding a face with t
 
 | Crate | Job |
 |---|---|
-| `forma-core` | Document, commands, session, geometry, inspection, formats. No I/O besides files, no GPU |
-| `forma-texture` | Computes the built-in surface textures; no dependencies |
-| `forma-render` | One wgpu renderer: headless for agents (PNG), WASM for the viewport |
-| `forma-app` | The `forma` binary: Tauri window, HTTP server, MCP server |
-| `ui/` | Plain HTML/CSS/JS, embedded in the binary. `ui/pkg` is built from `forma-render` |
+| `velune-core` | Document, commands, session, geometry, inspection, formats. No I/O besides files, no GPU |
+| `velune-texture` | Computes the built-in surface textures; no dependencies |
+| `velune-render` | One wgpu renderer: headless for agents (PNG), WASM for the viewport |
+| `velune-app` | The `velune` binary: Tauri window, HTTP server, MCP server |
+| `ui/` | Plain HTML/CSS/JS, embedded in the binary. `ui/pkg` is built from `velune-render` |
 
 ## Decisions
 
@@ -34,7 +34,7 @@ Every step tags the faces it creates (`extrude1.cap`), tags survive all later st
 tag, side, normal, angle or position. Indices work but are the last resort.
 
 **Textures without UVs.** Agents cannot unwrap a model and people do not like to. Materials name one of the built-in
-tileable textures (`forma-texture`, computed, not shipped as files) or a picture. They are projected from three sides in
+tileable textures (`velune-texture`, computed, not shipped as files) or a picture. They are projected from three sides in
 object space and keep their size in metres. GLB export writes the same projection as ordinary UVs and pictures.
 
 **Attachments instead of coordinates.** `place` stores "the bottom of the lid stays on the top of the box". The position is
@@ -50,7 +50,7 @@ WebGPU or WebGL2, and native code uses it headless.
 **The UI talks HTTP, also inside Tauri.** One protocol for desktop, browser and tests. The server listens on
 loopback only and checks the Host header. The person's token is random per start and only in the window's URL
 fragment; agents get a different token, so they cannot approve their own proposals or change the policy. This stops
-agents that use FORMA's interface, not malware running as the same user.
+agents that use Velune's interface, not malware running as the same user.
 
 **Few general tools.** Agents get nine MCP tools; all changes go through `apply` with a list of commands. The
 reference they read (`guide`) is generated from the Rust types.
@@ -70,7 +70,7 @@ Evaluation is cached by content (operation, parameters, inputs), so undo and pre
 
 ## Speed
 
-Measure before and after: `cargo run --release -p forma-core --example perf`.
+Measure before and after: `cargo run --release -p velune-core --example perf`.
 
 - **No hashing for topology.** `Mesh::edges` gathers edges by their smaller vertex in linear time. Triangles and quads live inside
   the face (`SmallVec`), so copying a mesh does not visit the heap for every face.
@@ -79,9 +79,18 @@ Measure before and after: `cargo run --release -p forma-core --example perf`.
   in floating point with a margin; only what stays in doubt gets the exact test. `quick_contact_proof_is_never_wrong` guards this.
 - **Cuts after cuts are one cut.** A chain of differences is handed over at once, tools that keep clear of each other as one solid.
   Not when a later step picks faces by number, because their order may differ.
-- **Only what changed.** Documents share untouched objects, so comparing two ends at the pointer. Recipes without references are found
+- **Drilling is not a boolean.** A tool that passes through flat faces without touching an edge leaves a ring of points on each face and
+  nothing else changes. `geom/drill.rs` builds that directly, or gives up when anything is close to a corner, an edge or a plane, and
+  the library decides. `drilling_equals_the_general_boolean` compares both.
+- **Around the import of the library.** Clean meshes are handed over as its finished data structure, because its import looks for flaws they
+  cannot have. This uses public but unstable parts of `manifold-rust`, so check `combine.rs` when updating it.
+- **Pictures without a graphics card.** Agents get a draft from `velune-app/draft.rs` unless they ask for more: a software renderer with plain
+  colours, light from above and outlines. A graphics card needs most of a second before its first picture. It starts while the agent thinks.
+- **Starting.** Agents start the program for every session. Libraries for windows and graphics are loaded when first used (`build.rs`;
+  not the one for the network, which crashes that way), and the server practises on a small part while the agent reads the list of tools.
+- **Only what changed.** The UI names the revision it knows and gets the objects that differ. Documents share untouched objects, so comparing two ends at the pointer. Recipes without references are found
   again by the address of their object. Volume, closedness and problems are kept per mesh. Baking looks at still objects once.
-- **All cores, for large work only.** Loops go parallel from about a thousand items; below that, threads cost more than they give.
+- **All cores, for large work only.** `mesh::each` goes parallel from 8192 faces; below that, waking threads takes longer than the work.
 - **Fewer and shorter answers.** `apply` can return the picture too. Long lists give agents short lines, because reading is what they wait for.
 
 ## Animation
@@ -92,7 +101,7 @@ drops the tracks. Rendering, measuring, validating and exporting take that copy 
 
 **Baked playback.** `view::bake` samples the timeline on all cores and keeps only what changes: matrices as `f32` channels, light, lens,
 material and sky values as lists, geometry by content key. Objects whose recipe cannot depend on time are evaluated once
-(`anim::moving_shapes`). The renderer plays the result (`forma-render/clip.rs`) without requests, geometry or parsing, and blends matrices
+(`anim::moving_shapes`). The renderer plays the result (`velune-render/clip.rs`) without requests, geometry or parsing, and blends matrices
 between samples, so 30 fps data looks smooth on a 144 Hz screen. The video export plays the same clip.
 
 **Bones without painting.** `rig` stores where each joint stood in the space of the mesh. Weights follow from the distance to the bones,
@@ -106,11 +115,11 @@ the timeline is open, so people and agents record the same way.
 
 ## Project file
 
-`.forma` is JSON: `document`, the `meshes` that imports and bakes stored, `base` and `history` (the commands of every
+`.velune` (before 0.4.0 `.forma`, which still opens) is JSON: `document`, the `meshes` that imports and bakes stored, `base` and `history` (the commands of every
 transaction with their author). Opening a project replays the history; if the result equals the saved document, undo
 reaches back to the beginning. If it does not, the history is dropped and the document is used as saved.
 
-## Mesh bytes (`/mesh/{key}`, core to renderer)
+## Mesh bytes (`/meshes`, core to renderer, each after its length)
 
 Little endian. `u32` magic `FRM3`, then vertex, index, group and edge count; then
 

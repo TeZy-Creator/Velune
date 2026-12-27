@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/forma-core", "crates/forma-render", "crates/forma-texture", "crates/forma-app"]
+members = ["crates/velune-core", "crates/velune-render", "crates/velune-texture", "crates/velune-app"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -16,7 +16,8 @@ anyhow = "1"
 # Geometry in a debug build is unusably slow without this.
 [profile.dev]
 opt-level = 1
-debug = "line-tables-only"
+debug = false
+incremental = false # it takes gigabytes
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
@@ -29,6 +30,7 @@ codegen-units = 1
 # The browser viewport: read from this computer, so speed counts more than size.
 [profile.wasm]
 inherits = "release"
+strip = "debuginfo" # wasm-bindgen reads what else is stripped
 lto = "fat"
 codegen-units = 1
 panic = "abort"

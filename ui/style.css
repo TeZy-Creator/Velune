@@ -48,6 +48,7 @@ h2 { display: flex; justify-content: space-between; align-items: center; margin:
 .row button { padding: 0 4px; color: var(--dim); }
 .row .quiet { visibility: hidden; }
 .row:hover .quiet, .row:focus-within .quiet { visibility: visible; }
+.row.tree { content-visibility: auto; contain-intrinsic-height: 25px; }
 .tree.on { background: #ff7a1a26; box-shadow: inset 2px 0 var(--hot); }
 .tree.off .name { color: var(--dim); }
 .tree.broken .name { color: var(--bad); }
