@@ -9,6 +9,9 @@ pub(crate) struct Layouts {
     /// The matrix of one shadow map.
     pub light: wgpu::BindGroupLayout,
     scene: wgpu::BindGroupLayout,
+    /// What liquids read: the picture behind them and its depth.
+    behind: wgpu::BindGroupLayout,
+    refract: wgpu::PipelineLayout,
     shader: wgpu::ShaderModule,
     main: wgpu::PipelineLayout,
     /// Overlays read no textures.
@@ -34,6 +37,8 @@ pub(crate) struct Set {
     pub flat: Pair,
     pub line: wgpu::RenderPipeline,
     pub grid: wgpu::RenderPipeline,
+    /// Refracting surfaces; built when the first one is drawn.
+    pub water: Option<Pair>,
 }
 
 struct Kind<'a> {
@@ -116,11 +121,21 @@ impl Layouts {
         let main = pipeline_layout(&[Some(&globals), Some(&object), Some(&scene)]);
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let plain = pipeline_layout(&[Some(&globals), Some(&object)]);
+        let behind = layout(&[
+            entry(0, S::FRAGMENT, tex(float, flat)),
+            entry(1, S::FRAGMENT, tex(wgpu::TextureSampleType::Float { filterable: false }, flat)),
+        ]);
+        let refract = pipeline_layout(&[Some(&globals), Some(&object), Some(&scene), Some(&behind)]);
         let lit = pipeline_layout(&[Some(&light), Some(&object)]);
         let shadow = depth_only(device, &shader, &lit, "vs_shadow", None);
         let prepass = depth_only(device, &shader, &plain, "vs_mesh", Some("fs_depth"));
         let pair = |plain| Pair { plain, skin: None };
-        Layouts { globals, object, light, scene, shader, main, plain, lit, shadow: pair(shadow), prepass: pair(prepass) }
+        Layouts { globals, object, light, scene, behind, refract, shader, main, plain, lit, shadow: pair(shadow), prepass: pair(prepass) }
+    }
+
+    pub fn bind_behind(&self, device: &wgpu::Device, colour: &wgpu::TextureView, z: &wgpu::TextureView) -> wgpu::BindGroup {
+        let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.behind, entries: &[view(0, colour), view(1, z)] })
     }
 
     /// Builds what meshes with bones need.
@@ -167,6 +182,7 @@ impl Set {
             flat: pair(flat),
             line: overlay("vs_line", "fs_line", &line, over.clone()),
             grid: overlay("vs_grid", "fs_grid", &[], over),
+            water: None,
         }
     }
 
@@ -195,6 +211,19 @@ impl Set {
             make(&l.plain, "fs_ghost", None, false, over.clone()),
             make(&l.plain, "fs_flat", None, false, over),
         ]
+    }
+
+    /// Liquids replace what they cover, having read it, so they write depth like opaque surfaces.
+    /// Nothing is culled: depth keeps the nearest side, however the mesh is mirrored.
+    pub fn water(&mut self, device: &wgpu::Device, l: &Layouts, bends: bool, samples: u32) {
+        let make = |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+            let target = target(HDR, None, wgpu::ColorWrites::ALL);
+            build(device, &l.shader, &l.refract, Kind { vs, fs: Some(fs), buffers, cull: None, write: true, target, samples })
+        };
+        let water = self.water.get_or_insert_with(|| Pair { plain: make("vs_mesh", "fs_water", &mesh_buffers()[..1]), skin: None });
+        if bends {
+            water.skin.get_or_insert_with(|| make("vs_skin", "fs_water_skin", &mesh_buffers()));
+        }
     }
 
     pub fn skin(&mut self, device: &wgpu::Device, l: &Layouts, format: wgpu::TextureFormat, hdr: bool, samples: u32) {

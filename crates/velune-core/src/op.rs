@@ -98,6 +98,9 @@ pub struct Stroke {
     /// grab: how far the centre moves.
     #[serde(default)]
     pub offset: V3,
+    /// Splits edges under the brush until they are this short, so that any shape can be worked like clay. radius/6 is good; 0 splits nothing.
+    #[serde(default)]
+    pub detail: f64,
 }
 
 /// A volume in a blob.

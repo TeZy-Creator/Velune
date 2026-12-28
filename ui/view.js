@@ -10,7 +10,9 @@ const pictures = new Set();
 const LEVELS = ["low", "medium", "high"];
 export const quality = { choice: localStorage.quality ?? "auto", level: localStorage.level ?? "high" };
 const cam = { target: [0, 0, 0.5], yaw: -53, pitch: 28, dist: 7, ortho: false, edges: false };
-export const brush = { brush: "inflate", radius: 0.2, strength: 0.05 };
+/** Size is a share of the object, so that it suits a ring and a mountain. */
+export const brush = { brush: "pull", size: 0.15, strength: 0.4 };
+export const BRUSHES = [["pull", "Pull towards you"], ["push", "Push away"], ["grab", "Drag"], ["inflate", "Inflate"], ["smooth", "Smooth"], ["flatten", "Flatten"], ["pinch", "Pinch"]];
 
 // ---- vectors -----------------------------------------------------------------------------------
 const add = (a, b, k = 1) => a.map((x, i) => x + b[i] * k);
@@ -326,6 +328,7 @@ function hovering(e) {
   pending = e;
 }
 function hoverAt(e) {
+  ring(e);
   let next = null;
   if (S.mode !== "object" && S.tool !== "sculpt" && !e.buttons && !player.on) {
     const p = pick(e);
@@ -335,7 +338,7 @@ function hoverAt(e) {
   if (!same(next, hover)) { hover = next; highlight(); }
 }
 canvas.onpointermove = hovering;
-canvas.onpointerleave = () => { if (hover) { hover = null; highlight(); } };
+canvas.onpointerleave = () => { ring(null); if (hover) { hover = null; highlight(); } };
 
 async function click(e) {
   const p = pick(e);
@@ -408,6 +411,7 @@ export function drawGizmo(text, at) {
     return;
   }
   svg.replaceChildren(...markers());
+  ring();
   if (!g) return;
   const size = pixel() * 85, handle = (color, d, start, extra = []) => {
     const group = el("g", {}, ...extra, el("path", { class: "line", d, stroke: color }));
@@ -602,31 +606,50 @@ function bevel(e, g) {
 }
 
 // ---- sculpting ---------------------------------------------------------------------------------
+function radius(id) {
+  const b = vp.bounds(id);
+  return b.length === 6 ? Math.max(...sub([...b.slice(3)], [...b.slice(0, 3)])) * brush.size : 0;
+}
+/** Shows how much the brush will take, where the pointer was last. */
+let pointer = null;
+function ring(e = pointer) {
+  pointer = e;
+  $(".brush", svg)?.remove();
+  if (!e || S.tool !== "sculpt" || !isMesh() || player.on) return;
+  const [cx, cy] = local(e);
+  svg.append(el("circle", { class: "brush", cx, cy, r: radius(primary()) / pixel() }));
+}
 function sculpt(e) {
   const id = primary(), hit = pick(e);
   if (hit?.object !== id) return hit ? select(hit.object) : undefined;
-  const m = matrix(id), unit = len(column(m, 0)), last = lastNode(), again = last?.op === "sculpt" && last.enabled !== false;
+  const m = matrix(id), unit = len(column(m, 0)), last = lastNode(), again = last?.op === "sculpt" && last.enabled !== false && last.strokes.length < 400;
   const node = again ? last.id : freeNodeId("sculpt"), old = again ? last.strokes : [], live = gesture("Sculpt"), dabs = [];
-  const n = back(), start = hit.point;
-  let at = null;
-  const stroke = (p, offset) => ({ brush: brush.brush, center: inversePoint(m, p).map(clean), radius: clean(brush.radius / unit),
-    strength: brush.brush === "inflate" ? clean((brush.strength * (e.ctrlKey ? -1 : 1)) / unit) : Math.min(1, brush.strength * 10), ...(offset ? { offset } : {}) });
+  const n = back(), start = hit.point, r = radius(id), turned = e.ctrlKey ? -1 : 1;
+  let at = null, where = e;
+  // Shift smooths whatever brush is chosen; Ctrl turns pull into push and back.
+  const kind = e.shiftKey ? "smooth" : brush.brush, clay = { pull: 1, push: -1 }[kind], keep = kind === "smooth" || kind === "flatten";
+  const inside = (p, d) => sub(inversePoint(m, add(p, d)), inversePoint(m, p)).map(clean);
+  const stroke = (p, offset) => ({ brush: clay ? "grab" : kind, center: inversePoint(m, p).map(clean), radius: +(r / unit).toPrecision(5), ...(keep ? {} : { detail: +(r / unit / 6).toPrecision(3) }),
+    ...(clay ? { offset: inside(p, mul(n, clay * turned * r * brush.strength * 0.3)) } : offset ? { offset } : { strength: kind === "inflate" ? clean((r * brush.strength * 0.25 * turned) / unit) : brush.strength }) });
   const send = () => live.send([again ? { cmd: "update_node", object: id, node, set: { strokes: [...old, ...dabs] } } : { cmd: "add_node", object: id, node: { op: "sculpt", id: node, strokes: [...dabs] } }]);
-  const dab = (e) => {
-    if (brush.brush === "grab") {
+  const dab = (e, still) => {
+    ring((where = e));
+    if (kind === "grab") {
       const p = onPlane(e, start, n);
       if (!p) return;
-      dabs[0] = stroke(start, sub(inversePoint(m, p), inversePoint(m, start)).map(clean));
+      dabs[0] = stroke(start, inside(start, sub(p, start)));
       return send();
     }
     const h = pick(e);
-    if (h?.object !== id || (at && len(sub(h.point, at)) < brush.radius * 0.25)) return;
+    if (h?.object !== id || (at && !still && len(sub(h.point, at)) < r * 0.25)) return;
     at = h.point;
     dabs.push(stroke(at));
     send();
   };
-  drag(e, dab, () => live.end());
-  if (brush.brush !== "grab") dab(e);
+  // Clay goes on moving under a hand that stays.
+  const more = clay && setInterval(() => dab(where, true), 90);
+  drag(e, (e) => dab(e), () => { clearInterval(more); live.end(); });
+  if (kind !== "grab") dab(e);
 }
 
 export async function start() {

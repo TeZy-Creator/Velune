@@ -37,6 +37,9 @@ fn material(name: &str, m: &Material) -> Result<Value> {
     if m.clearcoat > 0.0 {
         ext.insert("KHR_materials_clearcoat".into(), json!({"clearcoatFactor": m.clearcoat, "clearcoatRoughnessFactor": 0.08}));
     }
+    if m.transmission > 0.0 {
+        ext.insert("KHR_materials_transmission".into(), json!({"transmissionFactor": m.transmission}));
+    }
     if !ext.is_empty() {
         v["extensions"] = ext.into();
     }
@@ -388,6 +391,9 @@ pub fn export(pass: &Pass, ids: &[&String], whole: bool) -> Result<(Vec<u8>, Vec
     if any(|m| m.clearcoat > 0.0) {
         ext.push("KHR_materials_clearcoat");
     }
+    if any(|m| m.transmission > 0.0) {
+        ext.push("KHR_materials_transmission");
+    }
     if !ext.is_empty() {
         g["extensionsUsed"] = json!(ext);
     }
@@ -478,7 +484,8 @@ fn animate(
         notes.push("GLB holds movement and bones; changing colours, light and lenses stay at their first look. Export a video to keep them".into());
     }
     let moving = anim::moving_shapes(pass.doc);
-    let shapes: Vec<_> = line.tracks.keys().filter(|k| k.contains('/')).filter_map(|k| anim::owner(k)).collect();
+    let shapes: Vec<_> = line.tracks.keys().filter(|k| k.contains('/')).filter_map(|k| anim::owner(k))
+        .chain(pass.doc.objects.iter().filter(|(_, o)| o.physics.as_ref().is_some_and(|p| p.acts())).map(|(k, _)| k.as_str())).collect();
     if let Some(id) = shapes.iter().find(|id| moving.contains(**id)) {
         notes.push(format!("'{id}' changes its geometry over time, which GLB cannot hold; it stays as it is at rest"));
     }
@@ -512,6 +519,7 @@ pub fn import(path: &Path) -> Result<Imported> {
                 roughness: p.roughness_factor() as f64,
                 emissive: to_hex(e.map(srgb)),
                 emissive_strength: if e == [0.0; 3] { 0.0 } else { 1.0 },
+                transmission: m.transmission().map_or(0.0, |t| t.transmission_factor() as f64),
                 opacity: if m.alpha_mode() == gltf::material::AlphaMode::Opaque { 1.0 } else { a as f64 },
                 ..Default::default()
             },

@@ -876,3 +876,33 @@ fn clips_play_between_their_samples() {
     let (lo, hi) = h.renderer.bounds(Some("a")).unwrap();
     assert!(((lo.x + hi.x) * 0.5 - 2.0).abs() < 1e-4);
 }
+
+#[test]
+fn water_shows_what_is_behind_it() {
+    let Some(mut h) = gpu() else { return };
+    let camera = Camera { eye: [0.0, -10.0, 0.0], ..Default::default() };
+    for quality in ["low", "medium", "high"] {
+        // Red on the left, green on the right, and a block of water in front of both.
+        let mut picture = |thick: f32| {
+            let slab = |id: &str, at: [f32; 3], size: [f32; 3], m: &str| json!({"id": id, "mesh": "cube", "matrix": matrix(at, size), "materials": [m]});
+            let mut objects = vec![slab("l", [-2.0, 2.0, 0.0], [2.0, 0.1, 2.0], "red"), slab("r", [2.0, 2.0, 0.0], [2.0, 0.1, 2.0], "green")];
+            if thick > 0.0 {
+                // Its back stays against the slabs: depth is measured up to what is behind.
+                objects.push(slab("w", [0.0, 1.9 - thick, 0.0], [1.0, thick, 1.0], "water"));
+            }
+            let s = scene(json!({"objects": objects, "options": {"grid": false, "quality": quality}, "materials": {
+                "red": {"color": "#e05040"}, "green": {"color": "#50d060"}, "water": {"color": "#c0e8f0", "roughness": 0.05, "transmission": 1.0}}}));
+            h.render(&s, &camera, SIZE, SIZE).unwrap()
+        };
+        let at = |p: &[u8], x: u32, y: u32| [0, 1, 2].map(|i| p[((y * SIZE + x) * 4) as usize + i] as i32);
+        let (dry, thin, thick) = (picture(0.0), picture(0.1), picture(0.8));
+        let (left, right) = (at(&thick, 85, 100), at(&thick, 115, 100));
+        assert!(left[0] > right[0] && right[1] > left[1], "{quality}: both colours show through: {left:?} {right:?}");
+        assert!(left.iter().sum::<i32>() > 40 && right.iter().sum::<i32>() > 40, "{quality}: not black: {left:?} {right:?}");
+        assert!(at(&thick, 85, 100)[0] < at(&dry, 85, 100)[0], "{quality}: water takes red away");
+        // Low draws liquids as glass, which has no depth to absorb with.
+        if quality != "low" {
+            assert!(at(&thick, 85, 100)[0] + 8 < at(&thin, 85, 100)[0], "{quality}: more water, less red: {:?} {:?} {:?}", at(&dry, 85, 100), at(&thin, 85, 100), at(&thick, 85, 100));
+        }
+    }
+}

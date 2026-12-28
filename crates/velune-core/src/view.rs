@@ -17,11 +17,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub struct Shape {
     pub mesh: Arc<Mesh>,
     pub skin: Option<Skin>,
+    /// A liquid: round everywhere, and without lines, which nobody needs and which would double its size.
+    pub wet: bool,
 }
 
 impl Shape {
     pub fn bytes(&self) -> Vec<u8> {
-        inspect::render_bytes(&self.mesh, self.skin.as_ref().map(|s| &s[..]))
+        inspect::render_bytes(&self.mesh, self.skin.as_ref().map(|s| &s[..]), self.wet)
     }
 }
 
@@ -36,7 +38,7 @@ fn shape(pass: &Pass, id: &str) -> Result<(String, Shape, bool)> {
     let (key, mesh) = pass.object(id)?;
     let open = !pass.closed(&(key, mesh.clone()));
     let (key, skin) = pass.skin(id, key, &mesh)?.map_or((key, None), |(k, s)| (k, Some(s)));
-    Ok((format!("{key:016x}"), Shape { mesh, skin }, open))
+    Ok((format!("{key:016x}"), Shape { mesh, skin, wet: pass.doc.moment.as_ref().is_some_and(|m| m.liquid(id)) }, open))
 }
 
 fn look(o: &Object, s: &Shape) -> Vec<Option<String>> {
@@ -181,14 +183,14 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
         Ok((Frame { parts, sun: sun(now)?, environment: environment(now)?, materials }, shapes, slots))
     };
 
-    let mut start = anim::Player::new(doc);
+    let mut start = anim::Player::new(doc, ev)?;
     let (whole, first_shapes, first_slots) = sample(&mut start, 0, &all)?;
     let ids: Vec<&String> = all.iter().copied().filter(|id| active.contains(*id)).collect();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(count);
     let work = || {
         let (mut frames, mut shapes, mut slots) = (vec![], Shapes::new(), HashMap::new());
-        let mut player = anim::Player::new(doc);
+        let mut player = anim::Player::new(doc, ev)?;
         loop {
             let f = next.fetch_add(1, Ordering::Relaxed);
             if f >= count {

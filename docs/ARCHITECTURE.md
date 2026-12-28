@@ -112,6 +112,24 @@ between samples, so 30 fps data looks smooth on a 144 Hz screen. The video expor
 four per vertex, and travel at the end of the mesh bytes (8 bytes per vertex: 4 joints, 4 shares of 255). The vertex shader
 bends the mesh; picking and outlines repeat it on the CPU when somebody clicks. Pipelines for bones are only built when needed.
 
+**Physics is a run beside the document.** `sim::of(doc)` computes the whole timeline once and keeps the last three runs by a fingerprint of all that counts
+(shapes, places, keys, gravity, not looks). A moment of the document only points to the run and a time; `Pass::world` and `Pass::object` ask it
+first. So pictures, measuring, baking and export need not know about physics, and the resting scene is never touched. `freeze` turns a moment into ordinary objects.
+
+- *Solids* are Rapier's work. Balls stay balls, convex things become hulls, others are split into convex parts once per shape. Groups fall in one piece.
+- *Cloth and liquids* are our own particles (`sim/particles.rs`, position based). Rapier 0.36 has cloth, too, but took 7 to 65 s for 3 s of a
+  tablecloth and stretched it to more than twice its length; ours takes one second for five and stays within a few per cent.
+- Particles find walls by the side they came from, so open sheets and thin glass hold water. A particle remembers what is near and asks again only after
+  it has moved. Steps are as long as the fastest neighbours allow. Four neighbours are computed at once.
+- A liquid's surface is meshed for each moment on demand, every separate drop on a grid of its own.
+- Results do not depend on the number of cores: each round reads the old values and writes new ones.
+
+**Liquids are drawn after everything solid,** with a copy of that picture behind them: bent by the surface, tinted by the way through (`transmission`). Scenes
+without liquids pay nothing. The lowest quality draws them as plain glass.
+
+**Clay.** A stroke with `detail` splits long edges under the brush and joins short ones, so a box with six faces can be sculpted. The evaluator goes on from
+the longest part of a list of strokes that it knows, so a new stroke costs only itself.
+
 **Recording.** `pose` runs ordinary commands on the moment `t`, compares, and writes what changed as keys. The UI wraps edits in it while
 the timeline is open, so people and agents record the same way.
 
@@ -145,6 +163,8 @@ validation of parameters and the form in the UI follow from the type. Generators
 - No UV editing. glTF import keeps materials and drops textures, animations and skins.
 - Animated geometry (steps that change) is computed for every frame; baking stops at 6 million different vertices.
 - GLB holds movement and bones, not changing colours, light or recipes. Video has no sound.
-- No inverse kinematics: feet are kept on the ground by the keys. No physics.
+- No inverse kinematics: feet are kept on the ground by the keys.
+- Physics: cloth and liquids do not touch each other, nothing breaks or tears, obstacles bent by joints are stiff between the joints, and
+  obstacles that change their recipe keep their first shape. Runs end after 120 s.
 - No B-rep, so no STEP.
 - Shadows come from one sun and two spots; point lights cast none.

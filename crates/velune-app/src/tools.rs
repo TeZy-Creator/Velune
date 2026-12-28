@@ -209,8 +209,9 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
     for time in &times {
         let (ev, doc) = {
             let s = app.session();
-            (s.evaluator().clone(), s.moment(*time)?)
+            (s.evaluator().clone(), s.doc().clone())
         };
+        let doc = time.map_or(Ok(doc.clone()), |t| velune_core::anim::at(&doc, &ev, t).map(Arc::new))?;
         let pass = ev.pass(&doc)?;
         let shown = || doc.objects.iter().filter(|(id, o)| matches!(o.kind, Kind::Mesh { .. }) && doc.shown(id)).map(|o| o.0);
         for id in if a.objects.is_empty() { shown().collect() } else { a.objects.iter().collect::<Vec<_>>() } {

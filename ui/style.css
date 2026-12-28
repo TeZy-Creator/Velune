@@ -94,9 +94,10 @@ main { grid-area: m; position: relative; overflow: hidden; min-width: 0; }
 #views { position: absolute; right: 8px; top: 8px; display: flex; padding: 2px; border-radius: 5px; background: var(--panel); }
 #views button { color: var(--dim); padding: 3px 7px; }
 #views button.on { color: var(--text); }
-#brush { position: absolute; left: 50%; top: 10px; translate: -50% 0; display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+#brush { position: absolute; left: 50%; top: 48px; translate: -50% 0; display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
 #brush label { display: flex; align-items: center; gap: 6px; color: var(--dim); }
 #brush select { width: auto; color: var(--text); }
+#gizmo .brush { fill: none; stroke: var(--text); stroke-opacity: .7; }
 #brush input { width: 90px; accent-color: var(--text); }
 #empty { position: absolute; left: 50%; bottom: 22%; translate: -50% 0; text-align: center; color: var(--dim); }
 #empty p { margin: 4px; }

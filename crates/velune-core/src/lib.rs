@@ -14,4 +14,5 @@ pub mod reference;
 pub mod rig;
 pub mod select;
 pub mod session;
+pub mod sim;
 pub mod view;

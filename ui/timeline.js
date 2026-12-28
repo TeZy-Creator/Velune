@@ -34,6 +34,7 @@ export const play = () => attempt(async () => {
   await view.showClip(true);
   paint();
 });
+export const rewind = () => { if (!player.playing) player.t = 0; };
 export const step = (d) => attempt(async () => { await open(); await go((Math.round(player.t * line().fps) + d) / line().fps); });
 
 // ---- editing keys ------------------------------------------------------------------------------

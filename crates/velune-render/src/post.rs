@@ -39,6 +39,8 @@ pub(crate) struct Hdr {
     pub ao: wgpu::TextureView,
     bloom: Vec<wgpu::TextureView>,
     dof: wgpu::TextureView,
+    /// The scene as liquids see it behind them, with its bindings; made when the first one is drawn.
+    pub behind: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 impl Targets {
@@ -49,13 +51,14 @@ impl Targets {
         let level = |i: u32| ((size.0 >> i).max(1), (size.1 >> i).max(1));
         let hdr = effects.then(|| Hdr {
             msaa: (samples > 1).then(|| (texture(device, size, HDR, samples, attach), texture(device, size, format, samples, attach))),
-            resolved: texture(device, size, HDR, 1, sampled),
+            resolved: texture(device, size, HDR, 1, sampled | U::COPY_SRC),
             z: texture(device, level(1), Z, 1, sampled),
             z_depth: texture(device, level(1), DEPTH, 1, attach),
             ao_raw: texture(device, level(1), AO, 1, sampled),
             ao: texture(device, level(1), AO, 1, sampled),
             bloom: (1..=BLOOM_LEVELS as u32).map(|i| texture(device, level(i), HDR, 1, sampled)).collect(),
             dof: texture(device, level(1), HDR, 1, sampled),
+            behind: None,
         });
         Targets { size, samples, effects, depth: texture(device, size, DEPTH, samples, attach), hdr }
     }

@@ -2,11 +2,13 @@ use super::generate::grid;
 use super::*;
 use glam::DMat3;
 use crate::doc::euler;
-use crate::mesh::{CHUNK, Lists, each};
+use crate::mesh::{CHUNK, Edge, Lists, Ring, each, edge, ring};
 use crate::op::{Axis, Blob, Brush, Deform, Stroke, V2};
 use crate::select::Select;
 use manifold_rust::linalg::Vec3;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 // ---- noise ----------------------------------------------------------------------------------
 
@@ -262,7 +264,7 @@ pub fn blob(node: &str, shapes: &[Blob], blend: f64, resolution: u32) -> Result<
 }
 
 /// One vertex per cell crossed by the sign change of `field` (grid points, x fastest), moved by `refine`.
-pub(super) fn surface_nets(
+pub(crate) fn surface_nets(
     field: &[f64],
     lo: DVec3,
     cell: f64,
@@ -489,15 +491,177 @@ pub fn deform(input: &Mesh, kind: Deform, axis: Axis, amount: f64) -> Result<Mes
     Ok(m)
 }
 
-pub fn sculpt(input: &Mesh, strokes: &[Stroke]) -> Result<Mesh> {
-    if strokes.len() > 1000 || strokes.len() as f64 * input.pos.len() as f64 > 2e8 {
-        bail!("too many strokes for this mesh; split them into several sculpt nodes (at most 1000)");
+/// Halves the longest edges of all faces near a ball until none is longer than `most`.
+fn refine(m: &mut Mesh, c: DVec3, radius: f64, most: f64) -> Result<bool> {
+    let mut changed = false;
+    loop {
+        cap(m.faces.len() as f64)?;
+        let touches = |a: DVec3, b: DVec3, d: DVec3| {
+            let (lo, hi) = (a.min(b).min(d), a.max(b).max(d));
+            c.clamp(lo, hi).distance_squared(c) < radius * radius && nearest(c, a, b, d).distance_squared(c) < radius * radius
+        };
+        let mut middles: FxHashMap<Edge, u32> = FxHashMap::default();
+        let mut busy = vec![false; m.pos.len()];
+        let mut opened = vec![];
+        for i in 0..m.faces.len() {
+            let v = &m.faces[i].v;
+            let longest = ring(v).map(|(a, b)| (m.pos[a as usize].distance_squared(m.pos[b as usize]), edge(a, b))).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            if longest.0 <= most * most {
+                continue;
+            }
+            let tris = m.triangulate(&m.faces[i]);
+            if !tris.iter().any(|t| { let [a, b, d] = t.map(|k| m.pos[k as usize]); touches(a, b, d) }) {
+                continue;
+            }
+            if v.len() > 3 {
+                opened.push((i, tris));
+                continue;
+            }
+            let (a, b) = longest.1;
+            (busy[a as usize], busy[b as usize]) = (true, true);
+            middles.insert(longest.1, 0);
+        }
+        if middles.is_empty() && opened.is_empty() {
+            return Ok(changed);
+        }
+        changed = true;
+        for (i, tris) in opened {
+            let attr = m.faces[i].attr.clone();
+            tris[1..].iter().for_each(|t| m.face(t, &attr));
+            m.faces[i].v = Ring::from_slice(&tris[0]);
+        }
+        // In a fixed order: the order of a hash table is none.
+        let mut all: Vec<Edge> = middles.keys().copied().collect();
+        all.sort_unstable();
+        for e in all {
+            let p = (m.pos[e.0 as usize] + m.pos[e.1 as usize]) / 2.0;
+            middles.insert(e, m.vert(p));
+        }
+        for i in 0..m.faces.len() {
+            let v = m.faces[i].v.clone();
+            if !ring(&v).any(|(a, b)| busy[a as usize] && busy[b as usize]) {
+                continue;
+            }
+            let halves: SmallVec<[Option<u32>; 4]> = ring(&v).map(|(a, b)| middles.get(&edge(a, b)).copied()).collect();
+            if halves.iter().all(Option::is_none) {
+                continue;
+            }
+            if v.len() > 3 {
+                m.faces[i].v = v.iter().zip(&halves).flat_map(|(&a, h)| [Some(a), *h]).flatten().collect();
+                continue;
+            }
+            let attr = m.faces[i].attr.clone();
+            // Turned so that the first edge is split; then what is left is cut from the new point.
+            let k = halves.iter().position(Option::is_some).unwrap();
+            let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
+            let (h, bc, ca) = (halves[k].unwrap(), halves[(k + 1) % 3], halves[(k + 2) % 3]);
+            let mut out: SmallVec<[[u32; 3]; 4]> = SmallVec::new();
+            match ca {
+                Some(x) => out.extend([[a, h, x], [h, c, x]]),
+                None => out.push([a, h, c]),
+            }
+            match bc {
+                Some(x) => out.extend([[h, b, x], [h, x, c]]),
+                None => out.push([h, b, c]),
+            }
+            m.faces[i].v = Ring::from_slice(&out[0]);
+            out[1..].iter().for_each(|t| m.face(t, &attr));
+        }
     }
-    let needs = |brushes: &[Brush]| strokes.iter().any(|s| brushes.contains(&s.brush));
-    let near = if needs(&[Brush::Smooth]) { neighbours(input) } else { Lists::new(0, std::iter::empty()) };
-    let around = if needs(&[Brush::Inflate, Brush::Flatten]) { input.around() } else { Lists::new(0, std::iter::empty()) };
+}
+
+/// Joins the ends of edges near a ball that got shorter than `least`, where clay was pushed together.
+fn thin(m: &mut Mesh, c: DVec3, radius: f64, least: f64) -> bool {
+    let inside: Vec<bool> = m.pos.iter().map(|p| p.distance_squared(c) < radius * radius).collect();
+    let mut fans: FxHashMap<u32, SmallVec<[u32; 8]>> = FxHashMap::default();
+    let mut short: Vec<(f64, Edge)> = vec![];
+    for (i, f) in m.faces.iter().enumerate().filter(|(_, f)| f.v.iter().any(|&v| inside[v as usize])) {
+        f.v.iter().for_each(|&v| fans.entry(v).or_default().push(i as u32));
+        for (a, b) in ring(&f.v).filter(|&(a, b)| a < b && inside[a as usize] && inside[b as usize]) {
+            let d = m.pos[a as usize].distance_squared(m.pos[b as usize]);
+            if d < least * least {
+                short.push((d, (a, b)));
+            }
+        }
+    }
+    short.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut touched = vec![false; m.pos.len()];
+    let mut dead = vec![false; m.faces.len()];
+    for (_, (a, b)) in short {
+        let fan = |v: u32| -> SmallVec<[u32; 16]> { fans[&v].iter().copied().filter(|&f| !dead[f as usize]).collect() };
+        let (fa, fb) = (fan(a), fan(b));
+        let round = |v: u32, fan: &[u32]| -> SmallVec<[u32; 16]> {
+            let mut out: SmallVec<[u32; 16]> = fan.iter().flat_map(|&f| m.faces[f as usize].v.iter().copied()).filter(|&x| x != v).collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        let (ra, rb) = (round(a, &fa), round(b, &fb));
+        // Only triangles, all the way round, and nobody else changed them in this round.
+        let whole = |r: &[u32], f: &[u32]| r.len() == f.len() && f.iter().all(|&f| m.faces[f as usize].v.len() == 3) && !r.iter().any(|&v| touched[v as usize]);
+        if !whole(&ra, &fa) || !whole(&rb, &fb) || ra.iter().filter(|v| rb.contains(v)).count() != 2 {
+            continue;
+        }
+        let middle = (m.pos[a as usize] + m.pos[b as usize]) / 2.0;
+        let both = |f: u32| { let v = &m.faces[f as usize].v; v.contains(&a) && v.contains(&b) };
+        let turns = |f: u32| {
+            let v = &m.faces[f as usize].v;
+            let at = |moved: bool| { let p: [DVec3; 3] = std::array::from_fn(|k| if moved && (v[k] == a || v[k] == b) { middle } else { m.pos[v[k] as usize] }); (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() };
+            at(false).dot(at(true)) < 0.5
+        };
+        if fa.iter().chain(&fb).any(|&f| !both(f) && turns(f)) {
+            continue;
+        }
+        ra.iter().chain(&rb).for_each(|&v| touched[v as usize] = true);
+        let (gone, kept): (Vec<u32>, Vec<u32>) = fb.iter().partition(|&&f| both(f));
+        gone.into_iter().for_each(|f| dead[f as usize] = true);
+        kept.into_iter().flat_map(|f| [0, 1, 2].map(|k| (f as usize, k))).for_each(|(f, k)| if m.faces[f].v[k] == b { m.faces[f].v[k] = a });
+        m.pos[a as usize] = middle;
+    }
+    if !dead.contains(&true) {
+        return false;
+    }
+    let mut i = 0;
+    m.faces.retain(|_| { i += 1; !dead[i - 1] });
+    m.clean();
+    true
+}
+
+/// The point of a triangle nearest to `p`.
+fn nearest(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
+    let n = (b - a).cross(c - a);
+    let inside = |a: DVec3, b: DVec3| n.cross(b - a).dot(p - a) >= 0.0;
+    if n != DVec3::ZERO && inside(a, b) && inside(b, c) && inside(c, a) {
+        return p - n * ((p - a).dot(n) / n.length_squared());
+    }
+    let on = |a: DVec3, b: DVec3| a + (b - a) * ((p - a).dot(b - a) / (b - a).length_squared().max(1e-300)).clamp(0.0, 1.0);
+    [on(a, b), on(b, c), on(c, a)].into_iter().min_by(|x, y| x.distance_squared(p).total_cmp(&y.distance_squared(p))).unwrap()
+}
+
+pub fn sculpt(input: &Mesh, strokes: &[Stroke]) -> Result<Mesh> {
+    if strokes.len() > 20_000 || strokes.len() as f64 * input.pos.len() as f64 > 1e9 {
+        bail!("too many strokes for this mesh; split them into several sculpt nodes");
+    }
     let mut m = input.clone();
+    // Neighbours are looked up when a brush needs them, and again after the brush added points.
+    let (mut near, mut around): (Option<Lists>, Option<Lists>) = (None, None);
     for s in strokes {
+        finite(s.detail, "detail")?;
+        if s.detail > 0.0 {
+            if s.detail < s.radius / 40.0 {
+                bail!("detail {} is too fine for a brush of radius {}; radius/6 is good", s.detail, s.radius);
+            }
+            let (c, r) = (vec3(s.center, "center")?, positive(s.radius, "radius")?);
+            if thin(&mut m, c, r * 1.5, s.detail * 0.35) | refine(&mut m, c, r, s.detail)? {
+                (near, around) = (None, None);
+            }
+        }
+        if s.brush == Brush::Smooth {
+            near.get_or_insert_with(|| neighbours(&m));
+        }
+        if matches!(s.brush, Brush::Inflate | Brush::Flatten) {
+            around.get_or_insert_with(|| m.around());
+        }
         let c = vec3(s.center, "center")?;
         positive(s.radius, "radius")?;
         finite(s.strength, "strength")?;
@@ -515,7 +679,7 @@ pub fn sculpt(input: &Mesh, strokes: &[Stroke]) -> Result<Mesh> {
             })
             .collect();
         // Only where the brush is: the rest of the mesh does not matter to it.
-        let normal = |i: usize| around.of(i).iter().map(|&f| m.area_vec(&m.faces[f as usize])).sum::<DVec3>().normalize_or_zero();
+        let normal = |i: usize| around.as_ref().unwrap().of(i).iter().map(|&f| m.area_vec(&m.faces[f as usize])).sum::<DVec3>().normalize_or_zero();
         let normals: Vec<DVec3> = if matches!(s.brush, Brush::Inflate | Brush::Flatten) { hit.iter().map(|h| normal(h.0)).collect() } else { vec![] };
         let (mut o, mut n, mut w) = (DVec3::ZERO, DVec3::ZERO, 0.0);
         if s.brush == Brush::Flatten {
@@ -535,7 +699,7 @@ pub fn sculpt(input: &Mesh, strokes: &[Stroke]) -> Result<Mesh> {
                 match s.brush {
                     Brush::Grab => p + offset * f,
                     Brush::Inflate => p + normals[k] * s.strength * f,
-                    Brush::Smooth => p.lerp(average(&m, near.of(i), i), s.strength * f),
+                    Brush::Smooth => p.lerp(average(&m, near.as_ref().unwrap().of(i), i), s.strength * f),
                     Brush::Flatten => p - n * (p - o).dot(n) * s.strength * f,
                     Brush::Pinch => p.lerp(c, s.strength * f),
                 }

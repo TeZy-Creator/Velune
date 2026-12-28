@@ -124,6 +124,9 @@ pub fn brief(pass: &Pass, id: &str) -> Result<Value> {
         Kind::Camera(_) => "camera",
     };
     v.insert("kind".into(), json!(kind));
+    if let Some(p) = &o.physics {
+        v.insert("physics".into(), crate::session::changes(p));
+    }
     if let Some(p) = &o.parent {
         v.insert("parent".into(), json!(p));
     }
@@ -505,10 +508,10 @@ fn pack_normal(n: DVec3) -> [i16; 2] {
 }
 
 /// Binary layout documented in docs/ARCHITECTURE.md; read by velune-render.
-pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>) -> Vec<u8> {
+pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>, wet: bool) -> Vec<u8> {
     const NONE: u32 = u32::MAX;
     let slots = slots(m);
-    let normals = corner_normals(m, 35.0);
+    let normals = corner_normals(m, if wet { 180.0 } else { 35.0 });
     let packed: Vec<[i16; 2]> = each(normals.normals.len(), normals.normals.len(), |i| pack_normal(normals.normals[i]));
     let tris = m.triangles();
     // Corners of a vertex that share a normal share a render vertex: a short chain per vertex beats hashing.
@@ -544,7 +547,7 @@ pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>) -> Vec<u8> {
         let (a, b) = (&m.faces[a.face()], &m.faces[b.face()]);
         a.v.len() == 3 && b.v.len() == 3 && a.attr == b.attr && m.normal(a).dot(m.normal(b)) > 1.0 - 1e-9
     };
-    let table = m.edges();
+    let table = if wet { crate::mesh::Edges::new(0, std::iter::empty()) } else { m.edges() };
     let edges: Vec<[u32; 2]> = table.iter().filter(|(_, f)| !inner(f)).map(|((a, b), _)| [head[a as usize], head[b as usize]]).collect();
     let mut groups: Vec<[u32; 3]> = vec![];
     for (i, s) in by_slot.iter().enumerate() {

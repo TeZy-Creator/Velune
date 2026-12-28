@@ -600,6 +600,9 @@ function __wbg_get_imports() {
         __wbg_copyTexSubImage3D_1c12abc07cef2db9: function(arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9) {
             arg0.copyTexSubImage3D(arg1 >>> 0, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9);
         },
+        __wbg_copyTextureToTexture_d9e6a01f80a1d38b: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            arg0.copyTextureToTexture(arg1, arg2, arg3);
+        }, arguments); },
         __wbg_createBindGroupLayout_db62c0c8d59c1362: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.createBindGroupLayout(arg1);
             return ret;
@@ -2280,7 +2283,7 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, getArrayU8FromWasm0(arg2, arg3), arg4, arg5);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1924, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1928, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_9af6eb558b9a0207___convert__closures_____invoke___wasm_bindgen_9af6eb558b9a0207___JsValue__core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_9af6eb558b9a0207___JsError___true_);
             return ret;
         },
@@ -2345,7 +2348,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_000000000000000e: function(arg0) {
-            // Cast intrinsic for `RustStruct { name: "Viewport", unique_crate_identifier: "velune-render-0f2d6f3e78572c0c" } -> Externref`.
+            // Cast intrinsic for `RustStruct { name: "Viewport", unique_crate_identifier: "velune-render-c8e929ee5c70fe77" } -> Externref`.
             const ret = Viewport.__wrap(arg0);
             return ret;
         },

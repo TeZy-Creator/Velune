@@ -59,6 +59,14 @@ impl App {
         if let Some(p) = plan {
             rehearse(p, actor);
         }
+        // So is a run of physics, which can take seconds.
+        if let Some(t) = params["time"].as_f64() {
+            let (ev, doc) = {
+                let s = self.session();
+                (s.evaluator().clone(), s.doc().clone())
+            };
+            let _ = velune_core::anim::at(&doc, &ev, t);
+        }
         let (out, rev) = {
             let mut s = self.session();
             (s.call(actor, method, params), s.rev)

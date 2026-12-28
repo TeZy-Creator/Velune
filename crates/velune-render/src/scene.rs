@@ -74,6 +74,8 @@ pub struct Material {
     pub texture_scale: f32,
     pub bump: f32,
     pub clearcoat: f32,
+    /// Clear like water: what is behind shows through, bent and tinted by `color` with depth.
+    pub transmission: f32,
 }
 
 impl Default for Material {
@@ -90,6 +92,7 @@ impl Default for Material {
             texture_scale: 1.0,
             bump: 1.0,
             clearcoat: 0.0,
+            transmission: 0.0,
         }
     }
 }

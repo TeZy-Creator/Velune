@@ -4,6 +4,7 @@ use crate::doc::*;
 use crate::eval::{Evaluator, Pass};
 use crate::look;
 use crate::mesh::Mesh;
+use crate::sim::{Body, Physics};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DAffine3, DMat3, DQuat, DVec3};
 use schemars::JsonSchema;
@@ -188,13 +189,17 @@ pub enum Command {
     },
     /// Bind a mesh to joints (groups placed inside it, each parented to the joint before): it bends when they turn. Place all joints first. No bones frees it.
     Rig { id: String, #[serde(default)] bones: Vec<String> },
+    /// Let physics move objects while the timeline runs: {"ids":["ball"],"set":{"body":"solid","bounce":0.7}}. body: solid, cloth, liquid, ghost, or fixed to end it. Everything else visible is solid ground by itself.
+    Physics { ids: Vec<String>, set: NodeSpec },
+    /// Keep objects as physics left them at time t: solids stay there, cloth and liquids become ordinary meshes. Ends their physics.
+    Freeze { ids: Vec<String>, t: f64 },
 }
 
 /// Categories used by the approval policy, looking inside `repeat`.
 pub fn categories(c: &Value) -> Vec<&'static str> {
     match c["cmd"].as_str() {
         Some("delete_objects" | "delete_material" | "delete_param") => vec!["delete"],
-        Some("bake") => vec!["bake"],
+        Some("bake" | "freeze") => vec!["bake"],
         Some("repeat" | "pose") => c["commands"].as_array().into_iter().flatten().flat_map(categories).collect(),
         _ => vec![],
     }
@@ -393,7 +398,7 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
                 scale: scale.unwrap_or(d.scale),
             };
             let name = name.unwrap_or_else(|| id.clone());
-            let o = Object { name, parent, transform, visible: true, locked: false, material, attach: None, rig: vec![], kind };
+            let o = Object { name, parent, transform, visible: true, locked: false, material, attach: None, rig: vec![], physics: None, kind };
             doc.objects.insert(id.clone(), Arc::new(o));
             if let Some(t) = look_at {
                 aim(doc, ev, &id, t)?;
@@ -745,7 +750,62 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
             }
         }
         Command::Rig { id, bones } => crate::rig::bind(doc, ev, &id, &bones)?,
+        Command::Physics { ids, set } => {
+            let set: NodeSpec = serde_json::from_value(crate::expr::resolve(&set.into(), &ev.pass(doc)?.params)?)?;
+            for id in &ids {
+                let mut v = serde_json::to_value(doc.object(id)?.physics.clone().unwrap_or_default())?;
+                merge(v.as_object_mut().unwrap(), set.clone());
+                let p: Physics = serde_json::from_value(v).with_context(|| format!("physics of '{id}'"))?;
+                if p.body == Body::Liquid && doc.object(id)?.material.is_none() {
+                    stock(doc, Some("water"));
+                    doc.object_mut(id)?.material = Some("water".into());
+                }
+                p.check(&ev.pass(doc)?, id)?;
+                if p.acts() {
+                    let end = if doc.timeline.duration > 0.0 { p.start + 1.0 } else { p.start + 5.0 };
+                    anim::reach(&mut doc.timeline, end);
+                }
+                doc.object_mut(id)?.physics = Some(p).filter(|p| *p != Physics::default());
+            }
+        }
+        Command::Freeze { ids, t } => freeze(doc, ev, &ids, t)?,
     }
+    Ok(())
+}
+
+fn freeze(doc: &mut Document, ev: &Evaluator, ids: &[String], t: f64) -> Result<()> {
+    if !(0.0..=3600.0).contains(&t) {
+        bail!("t must be between 0 and 3600 seconds");
+    }
+    let then = anim::at(doc, ev, t)?;
+    let now = ev.pass(&then)?;
+    for id in ids {
+        let body = doc.object(id)?.physics.as_ref().filter(|p| p.acts()).with_context(|| format!("physics does not move '{id}'"))?.body;
+        // Tracks of its place would pull it back at once.
+        doc.timeline.tracks.retain(|k, _| anim::owner(k) != Some(id) || k.contains('/'));
+        // Parts inside a solid that were attached to each other were stuck to it.
+        let stuck = |k: &String| k != id && body == Body::Solid && doc.objects[k].attach.is_some();
+        for k in doc.subtree(id).into_iter().filter(stuck).collect::<Vec<_>>() {
+            let local = base(&now, &doc.object(&k)?.parent)?.inverse() * now.world(&k)?;
+            let o = doc.object_mut(&k)?;
+            o.attach = None;
+            set_world(o, local);
+        }
+        let (world, parent) = (now.world(id)?, base(&ev.pass(doc)?, &doc.object(id)?.parent)?);
+        let o = doc.object_mut(id)?;
+        (o.attach, o.physics) = (None, None);
+        if body == Body::Solid {
+            set_world(o, parent.inverse() * world);
+            continue;
+        }
+        let mut mesh: Mesh = (*now.object(id)?.1).clone();
+        o.transform = Transform::default();
+        mesh.transform(&(parent.inverse() * world));
+        let op = json!({"op": "stored", "mesh": ev.put(mesh)});
+        let n = make_node(op.as_object().unwrap().clone(), &[], None)?;
+        o.kind = Kind::Mesh { output: n.id.clone(), nodes: vec![n] };
+    }
+    anim::prune(doc);
     Ok(())
 }
 

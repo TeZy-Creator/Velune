@@ -61,7 +61,7 @@ fn part(pass: &Pass, id: &str) -> Result<Part> {
             let e = rgb(&m.emissive);
             c = [0, 1, 2].map(|k| c[k].max(e[k]) * 1.25);
         }
-        (c, m.opacity < 0.6)
+        (c, m.opacity < 0.6 || m.transmission > 0.5)
     };
     let mut last = (std::ptr::null(), ([0.0; 3], false));
     let mut tris = Vec::with_capacity(mesh.faces.len() * 2);

@@ -29,10 +29,10 @@ struct Object {
     normal: mat4x4f,
     color: vec4f,
     color2: vec4f,     // w: clearcoat
-    emissive: vec4f,
+    emissive: vec4f,   // w: about the size of the object, metres
     params: vec4f,     // metallic (lines: width in px), roughness, flags, depth pull
     tex: vec4f,        // layer or -1, 1 for an image, repeats per metre, bump
-    scale: vec4f,      // xyz of the model matrix
+    scale: vec4f,      // xyz of the model matrix, w: transmission
 }
 
 const MIRRORED = 1u;
@@ -50,6 +50,8 @@ const PI = 3.14159265;
 @group(2) @binding(4) var patterns: texture_2d_array<f32>;
 @group(2) @binding(5) var images: texture_2d_array<f32>;
 @group(2) @binding(6) var repeat_sampler: sampler;
+@group(3) @binding(0) var behind_map: texture_2d<f32>;  // the scene without liquids
+@group(3) @binding(1) var behind_z: texture_2d<f32>;    // its view depth, half size
 
 fn encode(c: vec3f) -> vec3f {
     if g.misc.y == 0.0 { return c; }
@@ -267,7 +269,19 @@ fn ggx(ndl: f32, ndv: f32, ndh: f32, a2: f32) -> f32 {
     return surface(in.clip, in.world, in.normal, in.local, front_facing, true, in.r0, in.r1);
 }
 
-fn surface(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: bool, bent: bool, r0: vec3f, r1: vec3f) -> vec4f {
+// Light leaving a surface, before it is put together with what is behind.
+struct Lit {
+    diffuse: vec3f,
+    specular: vec3f,
+    albedo: vec3f,
+    n: vec3f,
+    v: vec3f,
+    ndv: f32,
+    front: bool,
+}
+
+// `wet`: a liquid reflects like water and has no crevices to darken.
+fn shade(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: bool, bent: bool, r0: vec3f, r1: vec3f, wet: bool) -> Lit {
     let flags = u32(o.params.z);
     let front = front_facing != ((flags & MIRRORED) != 0u);
     var v = g.back.xyz;
@@ -290,7 +304,7 @@ fn surface(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing:
 
     let metallic = clamp(o.params.x, 0.0, 1.0);
     rough = clamp(rough, 0.07, 1.0);
-    let f0 = mix(vec3f(0.04), albedo, metallic);
+    let f0 = mix(vec3f(select(0.04, 0.02, wet)), albedo, metallic);
     let diffuse_color = albedo * (1.0 - metallic);
     let ndv = max(dot(n, v), 1e-4);
     let a2 = rough * rough * rough * rough;
@@ -332,7 +346,7 @@ fn surface(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing:
         if coat > 0.0 { specular += ggx(ndl, ndv, ndh, 0.00005) * coat_f * radiance * ndl; }
     }
 
-    let ao = textureSampleLevel(ao_map, linear_sampler, clip.xy / g.viewport.xy, 0.0).r;
+    let ao = select(textureSampleLevel(ao_map, linear_sampler, clip.xy / g.viewport.xy, 0.0).r, 1.0, wet);
     // Analytic environment BRDF (Karis).
     let r = vec4f(-1.0, -0.0275, -0.572, 0.022) * rough + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
@@ -345,6 +359,16 @@ fn surface(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing:
     specular += (f0 * ab.x + ab.y) * environment(reflected, rough) * occlusion * (1.0 - coat_f);
     if coat > 0.0 { specular += environment(reflected, 0.05) * coat_f * occlusion; }
 
+    return Lit(diffuse, specular, albedo, n, v, ndv, front);
+}
+
+fn surface(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: bool, bent: bool, r0: vec3f, r1: vec3f) -> vec4f {
+    let flags = u32(o.params.z);
+    let s = shade(clip, world, normal, local, front_facing, bent, r0, r1, false);
+    let diffuse = s.diffuse;
+    let specular = s.specular;
+    let ndv = s.ndv;
+    let front = s.front;
     var color = diffuse + specular + o.emissive.rgb;
     var alpha = o.color.a;
     if !front && (flags & NO_BACK_TINT) == 0u { color = color * 0.25 + vec3f(0.16, 0.012, 0.012); }
@@ -366,6 +390,58 @@ fn surface(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing:
     // across the samples of an edge, and 0 is infinitely far.
     let near = 1.0 / max(dot(g.eye.xyz - world, g.back.xyz), 0.01);
     return vec4f(color, select(near, alpha, alpha < 1.0));
+}
+
+// View depth of what is behind: the nearest of the four texels around, so that nothing in front leaks in.
+fn behind_depth(uv: vec2f) -> f32 {
+    let size = vec2i(textureDimensions(behind_z));
+    let at = vec2i(floor(uv * vec2f(size) - 0.5));
+    var z = 1e5;
+    for (var i = 0; i < 4; i++) {
+        z = min(z, textureLoad(behind_z, clamp(at + vec2i(i & 1, i >> 1), vec2i(0), size - 1), 0).r);
+    }
+    return z;
+}
+
+@fragment fn fs_water(in: Surface, @builtin(front_facing) front_facing: bool) -> @location(0) vec4f {
+    return water(in.clip, in.world, shade(in.clip, in.world, in.normal, in.local, front_facing, false, vec3f(0.0), vec3f(0.0), true));
+}
+@fragment fn fs_water_skin(in: Bent, @builtin(front_facing) front_facing: bool) -> @location(0) vec4f {
+    return water(in.clip, in.world, shade(in.clip, in.world, in.normal, in.local, front_facing, true, in.r0, in.r1, true));
+}
+
+// A liquid: the picture behind, bent at the surface and absorbed on the way, under its reflections.
+fn water(clip: vec4f, world: vec3f, s: Lit) -> vec4f {
+    let size = max(o.emissive.w, 1e-3);
+    let here = dot(g.eye.xyz - world, g.back.xyz);
+    let slant = max(dot(s.v, g.back.xyz), 0.2);
+    var uv = clip.xy / g.viewport.xy;
+    var z = behind_depth(uv);
+    // Where the bent ray (water's index of refraction) ends up on the screen. Nothing bends where there is no depth.
+    let reach = clamp((z - here) / slant, 0.0, size * 0.6);
+    let p = g.view_proj * vec4f(world + refract(-s.v, s.n, 0.75) * reach, 1.0);
+    if p.w > 0.0 {
+        let aim = clamp(p.xy / p.w * vec2f(0.5, -0.5) + 0.5, uv - 0.15, uv + 0.15);
+        let to = clamp(aim, vec2f(0.001), vec2f(0.999));
+        let there = behind_depth(to);
+        if there >= here {
+            uv = to;
+            z = there;
+        }
+    }
+    let deep = clamp((z - here) / slant, 0.0, size);
+    // Beer-Lambert. The skin tints a little by itself, or a film of honey would vanish. Dividing by the root of the size keeps a cup nearly clear, a pool coloured and a drop of honey amber.
+    let through = pow(max(s.albedo, vec3f(0.002)), vec3f(0.15 + 2.5 * deep / sqrt(size)));
+    let back = textureSampleLevel(behind_map, linear_sampler, uv, 0.0).rgb;
+    let fresnel = 0.02 + 0.98 * pow(1.0 - min(s.ndv, 1.0), 5.0);
+    // What scatters back keeps deep water from turning black.
+    let inside = (back * through + s.diffuse * s.albedo * (1.0 - through)) * (1.0 - fresnel);
+    // Sun glints are capped: a whole pool of them would drown in bloom.
+    var color = mix(s.diffuse, inside, o.scale.w) + min(s.specular, vec3f(5.0)) + o.emissive.rgb;
+    if g.misc.w > 0.0 {
+        color = mix(color, g.horizon.rgb, 1.0 - exp(-g.misc.w * distance(g.eye.xyz, world)));
+    }
+    return vec4f(color, 1.0 / max(here, 0.01));
 }
 
 // The same scene for weak GPUs: Lambert and Blinn-Phong, ambient from the hemisphere, and a cheaper curve.
@@ -431,7 +507,8 @@ fn low(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: boo
     var diffuse = albedo * (1.0 - metallic) * light_in;
     let specular = f0 * (glint + environment(reflect(-v, n), rough) * (1.0 - 0.6 * rough));
     var color = diffuse + specular + o.emissive.rgb;
-    var alpha = o.color.a;
+    // Liquids are glass here: there is no picture to bend.
+    var alpha = min(o.color.a, 1.0 - 0.45 * o.scale.w);
     if !front && (flags & NO_BACK_TINT) == 0u && alpha >= 1.0 { color = color * 0.25 + vec3f(0.16, 0.012, 0.012); }
     if alpha < 1.0 {
         if (flags & WIRE) == 0u {

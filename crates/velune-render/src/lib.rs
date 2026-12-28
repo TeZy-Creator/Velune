@@ -124,6 +124,8 @@ struct Item {
 struct Draws {
     opaque: Vec<Item>,
     transparent: Vec<Item>,
+    /// Liquids: they read the picture behind them.
+    refractive: Vec<Item>,
     casters: Vec<Item>,
     ghosts: Vec<Item>,
     edges: Vec<Item>,
@@ -274,6 +276,16 @@ fn visible(planes: &[Vec4; 6], (lo, hi): Bounds) -> bool {
         let n = p.truncate();
         n.dot(Vec3::select(n.cmpgt(Vec3::ZERO), hi, lo)) + p.w >= 0.0
     })
+}
+
+/// The items in view, sorted along `back`: nearest first for `order` 1, farthest first for -1.
+fn seen<'a>(items: impl Iterator<Item = &'a Item>, order: f32, frustum: &[Vec4; 6], back: Vec3) -> Vec<&'a Item> {
+    let mut list: Vec<(f32, &Item)> = items
+        .filter(|i| visible(frustum, i.bounds))
+        .map(|i| (order * -((i.bounds.0 + i.bounds.1) * 0.5).dot(back), i))
+        .collect();
+    list.sort_by(|a, b| a.0.total_cmp(&b.0));
+    list.into_iter().map(|i| i.1).collect()
 }
 
 /// Draws the visible items, skipping buffer changes that change nothing.
@@ -652,7 +664,8 @@ impl Renderer {
                     color[3] *= 0.12;
                     flags |= WIRE;
                 }
-                if color[3] < 1.0 || o.two_sided {
+                let transmission = if o.ghost || options.wireframe { 0.0 } else { material.transmission.clamp(0.0, 1.0) };
+                if color[3] < 1.0 || o.two_sided || transmission > 0.0 {
                     flags |= NO_BACK_TINT;
                 }
                 let [r2, g2, b2] = material.color2.map_or([r * 0.45, g * 0.45, b * 0.45], Color::linear);
@@ -662,18 +675,22 @@ impl Renderer {
                 let offset = put(GpuObject {
                     color,
                     color2: [r2, g2, b2, material.clearcoat.clamp(0.0, 1.0)],
-                    emissive: [er, eg, eb, 0.0],
+                    // About how far light can travel inside, for absorption.
+                    emissive: [er, eg, eb, (bounds.1 - bounds.0).element_sum() / 3.0],
                     params: [material.metallic, material.roughness, flags as f32, 0.0],
                     tex,
+                    scale: [scale[0], scale[1], scale[2], transmission],
                     ..base
                 });
                 let range = group.first_index..group.first_index + group.index_count;
-                if !o.ghost && !options.wireframe && material.opacity >= 0.5 {
+                if !o.ghost && !options.wireframe && material.opacity >= 0.5 && transmission < 0.5 {
                     draws.casters.push(item(offset, range.clone()));
                     draws.caster_bounds = pick::union(draws.caster_bounds, bounds);
                 }
                 let list = if o.ghost {
                     &mut draws.ghosts
+                } else if transmission > 0.0 {
+                    &mut draws.refractive
                 } else if color[3] < 1.0 {
                     &mut draws.transparent
                 } else {
@@ -884,25 +901,30 @@ impl Renderer {
             self.queue.write_buffer(&post.params, 0, bytemuck::bytes_of(&params));
         }
 
-        // Cull, then sort: opaque front to back, transparent back to front.
+        // Cull, then sort: opaque and liquids front to back, transparent back to front.
         let frustum = planes(view_proj);
-        let seen = |items: &[Item], order: f32| {
-            let mut list: Vec<(f32, usize)> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, i)| visible(&frustum, i.bounds))
-                .map(|(k, i)| (order * -((i.bounds.0 + i.bounds.1) * 0.5).dot(back), k))
-                .collect();
-            list.sort_by(|a, b| a.0.total_cmp(&b.0));
-            list
-        };
-        let opaque = seen(&draws.opaque, 1.0);
-        let transparent = seen(&draws.transparent, -1.0);
-        let shown = opaque.iter().map(|o| &draws.opaque[o.1]).chain(transparent.iter().map(|t| &draws.transparent[t.1]));
+        let opaque = seen(draws.opaque.iter(), 1.0, &frustum, back);
+        // Without the float target there is nothing to read, so liquids are drawn like glass.
+        let (mixed, liquid): (&[Item], &[Item]) = if hdr { (&[], &draws.refractive) } else { (&draws.refractive, &[]) };
+        let transparent = seen(draws.transparent.iter().chain(mixed), -1.0, &frustum, back);
+        let liquid = seen(liquid.iter(), 1.0, &frustum, back);
+        let shown = opaque.iter().chain(&liquid).chain(&transparent);
         self.stats = Stats {
-            draws: (opaque.len() + transparent.len()) as u32,
+            draws: shown.clone().count() as u32,
             triangles: shown.map(|i| i.range.len() as u32 / 3).sum(),
         };
+        let refract = !liquid.is_empty();
+        if refract {
+            let set = self.sets[quality as usize].as_mut().expect("created above");
+            set.water(&self.device, &self.layouts, draws.bends, q.samples);
+            let t = self.targets.as_mut().and_then(|t| t.hdr.as_mut()).expect("liquids only with effects");
+            if t.behind.is_none() {
+                let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+                let colour = texture(&self.device, size, post::HDR, 1, usage);
+                let bind = self.layouts.bind_behind(&self.device, &colour, &t.z);
+                t.behind = Some((colour, bind));
+            }
+        }
 
         let targets = self.targets.as_ref().expect("created above");
         let set = self.sets[quality as usize].as_ref().expect("created above");
@@ -937,7 +959,7 @@ impl Renderer {
             self.shadow.drawn = Some(matrices);
         }
 
-        if let (true, Some(t)) = (ao, &targets.hdr) {
+        if let (true, Some(t)) = (ao || refract, &targets.hdr) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.z,
@@ -953,9 +975,11 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
             let p = &self.layouts.prepass;
-            run(&mut pass, &p.plain, p.skin.as_ref(), objects, opaque.iter().map(|o| &draws.opaque[o.1]));
+            run(&mut pass, &p.plain, p.skin.as_ref(), objects, opaque.iter().copied());
             drop(pass);
-            self.post.as_ref().expect("created above").occlusion(&self.device, &mut encoder, t);
+            if ao {
+                self.post.as_ref().expect("created above").occlusion(&self.device, &mut encoder, t);
+            }
         }
 
         if self.scene_bind.is_none() || ao != self.samplers.bound_ao {
@@ -985,16 +1009,23 @@ impl Renderer {
                 },
                 None => (view, None),
             };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            let keep = resolve.is_none() || refract;
+            let colour = |load| {
+                [Some(wgpu::RenderPassColorAttachment {
                     view: color,
                     depth_slice: None,
                     resolve_target: resolve,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
-                    },
-                })],
+                    ops: wgpu::Operations { load, store: if keep { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } },
+                })]
+            };
+            let glass = |pass: &mut wgpu::RenderPass| {
+                for &item in &transparent {
+                    run(pass, &set.back.plain, set.back.skin.as_ref(), objects, std::iter::once(item));
+                    run(pass, &set.front.plain, set.front.skin.as_ref(), objects, std::iter::once(item));
+                }
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &colour(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
                 depth_stencil_attachment: Some(depth_attachment(
                     &targets.depth,
                     if hdr { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
@@ -1003,18 +1034,36 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(2, scene_bind, &[]);
-            run(&mut pass, &set.opaque.plain, set.opaque.skin.as_ref(), objects, opaque.iter().map(|o| &draws.opaque[o.1]));
+            run(&mut pass, &set.opaque.plain, set.opaque.skin.as_ref(), objects, opaque.iter().copied());
             // After the opaque surfaces, so that only uncovered pixels pay for it.
             pass.set_pipeline(&set.sky);
             pass.set_bind_group(1, objects, &[0, 0]);
             pass.draw(0..3, 0..1);
-            for &(_, k) in &transparent {
-                let item = &draws.transparent[k];
-                run(&mut pass, &set.back.plain, set.back.skin.as_ref(), objects, std::iter::once(item));
-                run(&mut pass, &set.front.plain, set.front.skin.as_ref(), objects, std::iter::once(item));
-            }
-            if !hdr {
-                overlays(&mut pass);
+            if let (true, Some(t), Some(water)) = (refract, &targets.hdr, &set.water) {
+                // Liquids look at what is there so far, then glass goes over them.
+                drop(pass);
+                let (behind, bind) = t.behind.as_ref().expect("made above");
+                let from = t.resolved.texture();
+                encoder.copy_texture_to_texture(from.as_image_copy(), behind.texture().as_image_copy(), from.size());
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &colour(wgpu::LoadOp::Load),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, &self.globals_bind, &[]);
+                pass.set_bind_group(2, scene_bind, &[]);
+                pass.set_bind_group(3, bind, &[]);
+                run(&mut pass, &water.plain, water.skin.as_ref(), objects, liquid.iter().copied());
+                glass(&mut pass);
+            } else {
+                glass(&mut pass);
+                if !hdr {
+                    overlays(&mut pass);
+                }
             }
         }
         if let Some(t) = &targets.hdr {

@@ -4,6 +4,7 @@ use crate::doc::{Anchor, Camera, Environment, Light, Material};
 use crate::look;
 use crate::op::{Blob, Op, Stroke};
 use crate::select::Select;
+use crate::sim::Physics;
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Value, json};
 
@@ -108,14 +109,14 @@ fn brief<T: JsonSchema>(name: &str) -> String {
     line(name, &s, "", true, &s["$defs"])
 }
 
-pub const TOPICS: &[&str] = &["start", "commands", "generators", "modifiers", "select", "looks", "animation"];
+pub const TOPICS: &[&str] = &["start", "commands", "generators", "modifiers", "select", "looks", "animation", "physics"];
 
 /// A topic, or the full entry of any command or op by name.
 pub fn topic(name: &str) -> Option<String> {
     Some(match name {
         "start" => format!(
             "{START}\nAll commands (? = optional, xyz = [x,y,z]):\n{}\nOps that start a recipe:\n{}\nOps that change the step before:\n{}\n\
-             Used above: {}{}{}{}{}\
+             Used above: {}{}{}{}{}{}\
              select picks faces or edges: {{side|tag|normal|along|sharper_than|within|material|rim|invert}}, e.g. {{\"side\":\"top\",\"rim\":true}}, \
              {{\"along\":[0,0,1]}} (vertical edges), {{\"tag\":\"extrude1.cap\"}}. {{}} = everything.\n\
              Material presets: {}\nLight presets: {}\nTextures: {}\n\
@@ -127,6 +128,7 @@ pub fn topic(name: &str) -> Option<String> {
             brief::<Light>("light"),
             brief::<Camera>("camera"),
             brief::<Stroke>("stroke"),
+            brief::<Physics>("physics.set"),
             list::<Blob>("shape", true, |_| true).replace("\n", "\n  ").trim_end().replacen("", "blob.shapes, \"shape\" is one of\n  ", 1) + "\n",
             look::names(look::MATERIALS),
             look::names(look::ENVIRONMENTS),
@@ -141,6 +143,7 @@ pub fn topic(name: &str) -> Option<String> {
         ),
         "modifiers" => format!("{}{}", list::<Op>("op", false, |n| !GENERATORS.contains(&n)), fields::<Stroke>("Stroke")),
         "animation" => format!("{ANIMATION}{}", list::<Command>("cmd", false, |n| ["animate", "motion", "pose", "set_timeline", "rig"].contains(&n))),
+        "physics" => format!("{PHYSICS}{}{}", list::<Command>("cmd", false, |n| ["physics", "freeze"].contains(&n)), fields::<Physics>("Physics (the \"set\" of the command)")),
         "select" => format!("{}{SELECT}", fields::<Select>("Select")),
         "looks" => format!(
             "{LOOKS}Material presets: {}\nLight presets: {}\n{}{}{}{}",
@@ -157,6 +160,7 @@ pub fn topic(name: &str) -> Option<String> {
                 "blob" => list::<Blob>("shape", false, |_| true),
                 "sculpt" => fields::<Stroke>("Stroke"),
                 "place" => fields::<Anchor>("Anchor"),
+                "physics" => fields::<Physics>("Physics"),
                 _ => String::new(),
             };
             return Some(one + &extra).filter(|s| !s.is_empty());
@@ -215,6 +219,27 @@ if apply says something changed, call scene and adapt. For attractive results re
 
 Moving: {"cmd":"motion","ids":["fan"],"motion":"spin"} (spin float swing pulse pop drop slide type orbit), or keys on any value:
 {"cmd":"animate","target":"lid.rotation.x","keys":[[0,0],[1,-70],[2,-70],[2.6,0,"bounce"]]}. Before a character, a machine or a film read guide topic animation.
+Physics: {"cmd":"physics","ids":["ball"],"set":{"body":"solid"}} (solid cloth liquid), then render with "times". Guide topic physics.
+Clay: {"op":"sculpt","strokes":[{"brush":"grab","center":[0,0,1],"radius":0.4,"offset":[0,0,0.2],"detail":0.06}]} pulls any shape, however coarse.
+"##;
+
+const PHYSICS: &str = r##"Physics
+Give things a body and look at later times; every visible mesh is an obstacle by itself, and z = 0 is ground if nothing else is there.
+{"commands":[{"cmd":"physics","ids":["ball"],"set":{"body":"solid","bounce":0.7}},
+             {"cmd":"physics","ids":["sheet"],"set":{"body":"cloth","pin":"corners"}},
+             {"cmd":"physics","ids":["juice"],"set":{"body":"liquid","viscosity":0.1}}]}
+Then render with "times":[0,0.5,1,2,4]. inspect and measure take "time", too. The timeline becomes 5 s long; set_timeline changes that.
+
+- solid: balls, crates, furniture. A group falls in one piece with everything in it. Keep them a little apart at the start: things that overlap burst apart.
+- cloth: a plane is enough, it gets its folds by itself. Tablecloth: a plane above the table. Flag: a plane turned upright, pin left, and set_environment wind.
+  Clothes: a tube or shell around a body without touching it. They follow a character bent by joints.
+- liquid: starts as the shape of the object: a cylinder inside a glass, a box in a tub, a tall thin cylinder of honey above bread. Glass and tub
+  need a real hollow (boolean or revolve). Use the materials water, honey, oil, milk, lava. Solids below density 1 float in it.
+- start lets something go later; until then it stays or follows its keys and takes that speed along: a thrown ball, a trap door.
+- Keys move obstacles: tilt a jug (parent the liquid to nothing), swing a bat, turn a mixer.
+- freeze keeps a moment as ordinary objects: drape a cloth, freeze it, delete nothing else. The way to natural folds and piles in still pictures.
+- A run is worked out once, in a second or a few; liquids take longest. detail 0.5 for a quick look. Cloth and liquids do not touch each other.
+
 "##;
 
 const ANIMATION: &str = r##"Animation

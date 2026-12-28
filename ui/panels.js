@@ -235,7 +235,32 @@ function inspector() {
     h("section", {}, h("h2", {}, S.objects.length > 1 ? `${S.objects.length} objects, last: ${o.name}` : o.name),
       h("div.fields", {}, o.attach ? attached(id, o.attach) : line("Position", "position"), line("Rotation", "rotation"), line("Scale", "scale"), material, extras(id, o))),
     S.view.errors?.[id] && h("div.problem", {}, S.view.errors[id]),
+    ["mesh", "group"].includes(o.kind) && physics(id, o),
     o.kind === "mesh" && recipe(id, o));
+}
+export const BODIES = [["fixed", "None", "It stays, or follows its keys, and others bump into it"], ["solid", "Solid", "It falls, rolls and piles up"], ["cloth", "Cloth", "It hangs, folds and blows in the wind"],
+  ["liquid", "Liquid", "It flows; from water to paste"], ["ghost", "Ghost", "Nothing touches it"]];
+const HOLDS = [["", "Nothing"], ["top", "Top edge"], ["left", "Left edge"], ["right", "Right edge"], ["front", "Front edge"], ["back", "Back edge"], ["corners", "Corners"]];
+export const physicsTime = { play() {}, freeze() {} };
+function physics(id, o) {
+  const p = { body: "fixed", start: 0, density: 0.6, bounce: 0.2, friction: 0.5, velocity: [0, 0, 0], spin: [0, 0, 0], stiffness: 0.3, viscosity: 0, detail: 1, ...o.physics };
+  const ids = S.objects.filter((k) => ["mesh", "group"].includes(object(k).kind)), panel = $("#right");
+  const command = (set) => ({ cmd: "physics", ids, set }), set = (x) => act(command(x), "Physics");
+  const range = (label, k, max, tip, min = 0) => { const i = h("input", { type: "range", min, max, step: (max - min) / 100, value: p[k] }); return [h("label", { title: tip }, label), live(panel, `Physics ${k}`, i, () => command({ [k]: +i.value }), refresh)]; };
+  const num = (label, k, tip) => [h("label", { title: tip }, label), number(p[k], (v) => typeof v === "number" && set({ [k]: v }), { key: `p.${k}` })];
+  const three = (label, k, tip) => [h("label", { title: tip }, label), vector(p[k], (v) => set({ [k]: v }), `p.${k}`)];
+  const pick = (label, all, now, use) => [h("label", {}, label), h("select", { onchange: (e) => use(e.target.value) }, all.map(([v, n, tip]) => h("option", { value: v, selected: v === now, title: tip ?? "" }, n)))];
+  const acts = ["solid", "cloth", "liquid"].includes(p.body), held = typeof p.pin === "string" ? p.pin : p.pin ? "part" : "";
+  return h("section", {}, h("h2", {}, "Physics"), h("div.fields", {},
+    pick("Behaves as", BODIES.filter(([b]) => o.kind === "mesh" || ["fixed", "solid"].includes(b)), p.body, (body) => set({ body })),
+    p.body === "solid" && [num("Weight", "density", "Compared with water: wood 0.6, stone 2.5, steel 7.8"), range("Bounce", "bounce", 1, "0 lands dead, 0.9 is a rubber ball"), three("Speed", "velocity", "Metres per second when it lets go"), three("Spin", "spin", "Degrees per second when it lets go")],
+    p.body === "cloth" && [pick("Held at", [...HOLDS, ...(held === "part" ? [["part", "A chosen part"]] : [])], held, (pin) => set({ pin: pin || null })), range("Stiffness", "stiffness", 1, "0 silk, 0.3 cotton, 1 leather")],
+    p.body === "liquid" && range("Thickness", "viscosity", 1, "0 water, 0.2 oil, 0.6 honey, 1 paste"),
+    !["liquid", "ghost"].includes(p.body) && range("Friction", "friction", 1, "0 ice, 1 rubber"),
+    ["cloth", "liquid"].includes(p.body) && range("Detail", "detail", 3, "More looks finer and takes longer", 0.3),
+    acts && [num("Starts at", "start", "Second at which it lets go"),
+      h("div.wide.actions", {}, h("button", { title: "From the beginning", onclick: () => physicsTime.play() }, "Play"),
+        h("button", { disabled: S.time === null, title: S.time === null ? "Go to a time of the timeline first" : "Make it an ordinary object as it is at this time", onclick: () => physicsTime.freeze(ids.filter((k) => object(k).physics)) }, "Keep as it is now"))]));
 }
 /** An attached part has an offset instead of a position. */
 function attached(id, a) {
@@ -269,7 +294,8 @@ function environment() {
     color("Sun", "sun_color"), range("Sun power", "sun_intensity", 10), range("Sun height", "sun_elevation", 90, -5), range("Sun turn", "sun_azimuth", 180, -180), range("Soft shadow", "sun_softness", 1),
     color("Sky", "sky"), color("Horizon", "horizon"), color("Ground", "ground"), range("Sky light", "intensity", 3),
     h("label", {}, "Show sky"), back, !sky && color("Background", "background"),
-    range("Exposure", "exposure", 3), range("Haze", "fog", 0.05), range("Glow", "bloom", 1), range("Corner shade", "ao", 1)));
+    range("Exposure", "exposure", 3), range("Haze", "fog", 0.05), range("Glow", "bloom", 1), range("Corner shade", "ao", 1),
+    range("Gravity", "gravity", 20), h("label", { title: "Moves cloth: metres per second along x, y and z" }, "Wind"), vector(e.wind, (wind) => act({ cmd: "set_environment", set: { wind } }, "Wind"), "env.wind")));
 }
 
 /** Steps in the order they happen; side branches are indented under the step that uses them. */

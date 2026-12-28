@@ -46,10 +46,12 @@ export const object = (id = primary()) => S.doc.objects[id];
 export const isMesh = (id = primary()) => object(id)?.kind === "mesh";
 
 export async function request(path, body, method = "POST") {
+  // Physics can take seconds: say so instead of standing still.
+  const slow = /^\/(clip|api\/(document|view))$/.test(path) && setTimeout(() => toast("Working out the movement…", true), 700);
   const r = await fetch(path, {
     method, headers: { Authorization: `Bearer ${sessionStorage.token}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).finally(() => clearTimeout(slow));
   return r;
 }
 
@@ -128,7 +130,7 @@ const PLACE = ["cmd", "id", "position", "rotation", "scale", "look_at", "light",
 /** Whether a command only changes values that can be keyed. */
 const keyable = (c) => ["transform_objects", "set_environment"].includes(c.cmd) || (c.cmd === "set_param" && c.name in S.doc.params)
   || (c.cmd === "update_object" && Object.keys(c).every((k) => PLACE.includes(k)))
-  || (c.cmd === "update_node" && !("inputs" in c.set || "enabled" in c.set || Object.values(c.set).includes(null)))
+  || (c.cmd === "update_node" && !("inputs" in c.set || "strokes" in c.set || "enabled" in c.set || Object.values(c.set).includes(null)))
   || (c.cmd === "set_material" && S.doc.materials[c.id] && !["preset", "image", "texture"].some((k) => k in c.set));
 
 /** Applies commands as one transaction. While the timeline is open, changes of values become keys at its time. */

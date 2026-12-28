@@ -805,7 +805,7 @@ impl Session {
 }
 
 /// Only what differs from the defaults: short to read, complete in meaning.
-fn changes<T: Serialize + Default>(v: &T) -> Value {
+pub fn changes<T: Serialize + Default>(v: &T) -> Value {
     let (Ok(Value::Object(v)), Ok(d)) = (serde_json::to_value(v), serde_json::to_value(T::default())) else { return Value::Null };
     v.into_iter().filter(|(k, x)| d.get(k) != Some(x)).collect::<Map<_, _>>().into()
 }

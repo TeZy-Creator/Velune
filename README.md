@@ -6,7 +6,7 @@
 
 ![A film camera, modeled and rendered in Velune](docs/camera.jpg)
 
-> **Early beta (0.4.1).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
+> **Early beta (0.5.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
 > the file format between versions. Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 
 ## What it makes
@@ -25,6 +25,14 @@ project is in [`examples`](examples) to open, take apart and change.
 | ![Camera from above](docs/camera2.jpg) | ![Café at night](docs/cafe-night.jpg) |
 | *Leather, knurled dials, engraved numbers* | *The same café with another light preset* |
 
+![Honey runs over pancakes, then berries fall on them](docs/breakfast.webp)
+
+*Honey, butter and berries fall by themselves; the tablecloth got its folds the same way. [Video](docs/breakfast.mp4)*
+
+![A wave in a glass tank lifts a ball and a wooden block](docs/tank.jpg)
+
+*Water bends what is behind it, takes its colour with depth, and carries what is light*
+
 ![Four moments of an animated scene: bones, text, light and camera](docs/walker.jpg)
 
 On a desktop from 2015, computing the geometry of the camera takes 0.08 s, of the living room 0.04 s and of the gearbox 0.8 s. A full quality
@@ -36,6 +44,9 @@ picture of 800 × 600 takes about 0.03 s once the graphics card is warm.
   scatter…) that stay editable. Numbers can be expressions over named parameters.
 - **Everything moves.** Keys or formulas on any value: places, light, colours, lenses, text, parameters. Bones without weight
   painting, ready-made motions, a timeline that records what you do. Export as video (MP4) or animated GLB.
+- **Physics without a degree.** Say what a thing is, solid, cloth or liquid (from water to honey), and press play. Everything visible is an
+  obstacle by itself. Keep any moment as an ordinary model: drape a cloth, then go on working with it.
+- **Clay.** Pull a shape towards you, push it away, drag, smooth, pinch. Points appear where you work, so any shape will do.
 - **Agents use MCP.** Nine tools; all changes go through one atomic `apply`. Agents pick geometry by meaning
   (`"tag": "extrude1.cap"`, `"side": "top"`), measure it, validate it and look at pictures: a draft within milliseconds, or materials,
   light and shadows from the graphics card.
@@ -49,7 +60,7 @@ They are made for different things. [Blender](https://www.blender.org) is a comp
 [Sculta](https://github.com/wrong-nebula/sculta) is a small headless modeler for agents. Velune sits between them: a window for you, and tools
 for the agent, on one project.
 
-| | Velune 0.4.1 | Blender 5 | Sculta 0.5.1 |
+| | Velune 0.5.0 | Blender 5 | Sculta 0.5.1 |
 |---|---|---|---|
 | Made for | people and agents together | people | agents |
 | Window with a 3D view | yes | yes, far more complete | no |
@@ -57,14 +68,15 @@ for the agent, on one project.
 | Steps stay editable | yes | modifiers and geometry nodes | by running the script again |
 | Animation, bones, video | yes, basic | yes, professional | not documented |
 | Pictures | real time, with materials and shadows | real time and path tracing (Cycles) | shaded preview |
-| UV editing, simulation, compositing | no | yes | UV unwrap only |
+| Solids, cloth and liquids | yes, simple and quick | yes, professional | no |
+| UV editing, smoke and fire, compositing | no | yes | UV unwrap only |
 | STEP export | no | no | yes |
-| Size on disk | 35 MB | [about 950 MB][s] | 8 MB |
+| Size on disk | 38 MB | [about 950 MB][s] | 8 MB |
 | Licence | MIT or Apache-2.0 | GPL | GPL-3.0 |
 
 ### Velune and Sculta, same computer
 
-Milliseconds an agent waits, on a 4-core desktop from 2015 (i5-6500) with Windows. Both ran the same parts over MCP, each run in a fresh process,
+Measured with 0.4.1. Milliseconds an agent waits, on a 4-core desktop from 2015 (i5-6500) with Windows. Both ran the same parts over MCP, each run in a fresh process,
 median of 9. Sculta is the official Windows binary.
 
 | | Velune | Sculta |
@@ -117,7 +129,7 @@ cargo run --release -p velune-app     # desktop app; add a .velune file to open 
 cargo test --workspace
 ```
 
-Try the projects in [`examples`](examples): `gears` and `walker` are animated. Installer: `cd crates/velune-app && npx @tauri-apps/cli@2 build`.
+Try the projects in [`examples`](examples): `gears`, `walker`, `breakfast` and `tank` move. Installer: `cd crates/velune-app && npx @tauri-apps/cli@2 build`.
 
 ## Connect an agent
 
@@ -140,20 +152,34 @@ project for you to open. `velune serve` runs without a window and offers the UI 
 | Snap while dragging | Ctrl |
 | Timeline, play, set key, frame back and forward | A, P, K, `,` and `.` |
 
-While the timeline is open, every change of a value is recorded at its time.
+While the timeline is open, every change of a value is recorded at its time. While sculpting, Shift smooths and Ctrl turns pulling into pushing.
+
+### How long physics takes
+
+For 5 seconds of movement, on the same i5-6500 from 2015. It is worked out once and then plays at full speed.
+
+| | |
+|---|--:|
+| 300 boxes falling on a pile | 0.6 s |
+| 40 rings, each made of convex parts | 1.2 s |
+| A tablecloth, 1,100 points | 1.0 s |
+| Water in a tub, about 5,000 particles | 1.7 s |
+| Honey, about 5,000 particles | 3.7 s |
 
 Drag a label to change its number. Click a mark in the history bar to go back to it.
 
 ## Not there yet
 
-No sound in videos, no physics or inverse kinematics, no UV editing, no STEP. Importing a GLB drops its textures and animations.
-Animated GLB holds movement and bones, not changing colours, light or text (video does).
+No sound in videos, no inverse kinematics, no UV editing, no STEP. Cloth and liquids do not touch each other, nothing tears or breaks, and a
+liquid is what its shape holds at the start (no taps). Importing a GLB drops its textures and animations.
+Animated GLB holds movement and bones, not cloth, liquids, changing colours, light or text (video does).
 
 How it works and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer.
 
-Text uses Roboto Bold (Apache-2.0). Booleans use manifold-rust (Apache-2.0). Video uses OpenH264 (BSD-2-Clause), built from
+Text uses Roboto Bold (Apache-2.0). Booleans use manifold-rust (Apache-2.0). Falling
+solids use Rapier (Apache-2.0). Video uses OpenH264 (BSD-2-Clause), built from
 source: H.264 is patented in some countries, so check that before you sell Velune itself.
 
 Velune is not connected to the Blender Foundation or to the authors of Sculta.

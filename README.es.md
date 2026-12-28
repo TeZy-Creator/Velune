@@ -6,7 +6,7 @@
 
 ![Una cámara de fotos modelada y dibujada en Velune](docs/camera.jpg)
 
-> **Beta temprana (0.4.1).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
+> **Beta temprana (0.5.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
 > fallos, y el formato de los proyectos puede cambiar entre versiones. Solo se ha compilado y probado en Windows. El instalador no está firmado, así
 > que Windows puede mostrar un aviso.
 
@@ -26,6 +26,14 @@ están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
 | ![La cámara desde arriba](docs/camera2.jpg) | ![El café de noche](docs/cafe-night.jpg) |
 | *Cuero, perillas estriadas y números grabados* | *El mismo café con otra luz* |
 
+![Miel cayendo sobre unos panqueques, y después frutos](docs/breakfast.webp)
+
+*La miel, la mantequilla y los frutos caen solos; el mantel hizo sus pliegues igual. [Video](docs/breakfast.mp4)*
+
+![Una ola en un tanque de vidrio levanta una pelota y un bloque de madera](docs/tank.jpg)
+
+*El agua dobla lo que hay detrás, toma color con la profundidad y lleva lo que es liviano*
+
 ![Cuatro momentos de una escena animada: huesos, texto, luz y cámara](docs/walker.jpg)
 
 En una compu de 2015, calcular la geometría de la cámara toma 0.08 s, la de la sala 0.04 s y la de los engranajes 0.8 s.
@@ -33,6 +41,9 @@ En una compu de 2015, calcular la geometría de la cámara toma 0.08 s, la de la
 - **Recetas, no mallas muertas.** Cada objeto es una lista de pasos que siempre se pueden cambiar.
 - **Casi todo se anima.** Posición, luces, colores, cámara, desenfoque, textos y parámetros. Personajes con huesos sin pintar pesos,
   9 movimientos listos y una línea de tiempo que graba lo que haces.
+- **Física sin complicarse.** Di qué es cada cosa, sólido, tela o líquido (del agua a la miel), y dale a reproducir. Todo lo visible ya es
+  un obstáculo. Cualquier momento se puede quedar como modelo normal: deja caer un mantel y sigue trabajando con él.
+- **Plastilina.** Jala una forma hacia ti, empújala, arrástrala, alísala o pellízcala. Los puntos aparecen donde trabajas, así que sirve cualquier forma.
 - **Agentes de IA por MCP.** Nueve herramientas para Claude Code, Codex y otros. Tú decides si actúan libres, piden permiso o solo miran.
 - **Pensada para compus modestas.** La calidad de la vista 3D baja sola si hace falta.
 - **Formatos abiertos.** Importa glTF, GLB, OBJ y STL. Exporta GLB (también animado), OBJ, STL y video MP4.
@@ -52,7 +63,7 @@ herramientas para el agente, sobre un mismo proyecto.
 
 ### Velune y Sculta en la misma compu
 
-Milisegundos que espera un agente, en una compu de 2015 (i5-6500) con Windows. Mismas piezas por MCP, cada vez con el programa recién abierto, mediana de 9.
+Medido con la 0.4.1. Milisegundos que espera un agente, en una compu de 2015 (i5-6500) con Windows. Mismas piezas por MCP, cada vez con el programa recién abierto, mediana de 9.
 
 | | Velune | Sculta |
 |---|--:|--:|
@@ -93,7 +104,7 @@ bolas tardaba 584 ms. Y Blender hace muchísimo que Velune no hace: UV, simulaci
 
 ## Lo que falta
 
-Sonido en los videos, física, pies que se peguen solos al suelo, edición de UV y STEP. Al importar un GLB se pierden sus texturas y animaciones.
+Sonido en los videos, telas y líquidos que se toquen entre sí, cosas que se rompan, pies que se peguen solos al suelo, edición de UV y STEP. Al importar un GLB se pierden sus texturas y animaciones.
 
 Licencia: [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE), la que prefieras. Velune no tiene relación con la Blender Foundation ni con los autores de Sculta.
 

@@ -837,3 +837,29 @@ fn drilling_equals_the_general_boolean() {
     }
     assert!(direct > 100, "only {direct} cases went the short way");
 }
+
+#[test]
+fn a_plain_box_can_be_worked_like_clay() {
+    let cube = run1(json!({"op":"box","size":[1,1,1]}), &[]);
+    let strokes = |n: usize| (0..n).map(|i| json!({"brush":(["grab","smooth","inflate","pinch"][i % 4]),"center":[(0.1 * i as f64 - 0.2),0,0.5],"radius":0.3,"strength":0.1,"offset":[0,0,0.2],"detail":0.05})).collect::<Vec<_>>();
+    let m = run1(json!({"op":"sculpt","strokes":strokes(4)}), &[&cube]);
+    assert!(m.is_closed() && m.faces.len() > 300 && m.faces.len() < 5000, "{}", m.faces.len());
+    assert!(m.bounds().unwrap().1.z > 0.6);
+    // Far from the brush nothing changes, and faces remember who made them.
+    assert!(m.faces.iter().any(|f| f.v.len() >= 4 && m.normal(f).z < -0.99));
+    assert!(m.faces.iter().all(|f| !f.attr.tags.is_empty()));
+    let edges = m.edges();
+    let longest = edges.list.iter().map(|e| (m.pos[e.0 as usize], m.pos[e.1 as usize])).filter(|(a, b)| ((*a + *b) / 2.0).distance(DVec3::new(0.0, 0.0, 0.6)) < 0.15);
+    assert!(longest.map(|(a, b)| a.distance(b)).fold(0.0, f64::max) < 0.12);
+
+    // Stroke after stroke gives the same as all at once.
+    let (ev, mut doc) = (crate::eval::Evaluator::default(), crate::doc::Document::default());
+    let mut go = |c: Value| crate::command::apply(&mut doc, &ev, crate::command::parse(&c).unwrap()).unwrap();
+    go(json!({"cmd":"add_object","id":"c","nodes":[{"op":"box","size":[1,1,1]},{"op":"sculpt","id":"s","strokes":strokes(1)}]}));
+    let mut last = vec![];
+    for n in 2..9 {
+        crate::command::apply(&mut doc, &ev, crate::command::parse(&json!({"cmd":"update_node","object":"c","node":"s","set":{"strokes":strokes(n)}})).unwrap()).unwrap();
+        last = ev.pass(&doc).unwrap().object("c").unwrap().1.pos.clone();
+    }
+    assert_eq!(last, crate::eval::Evaluator::default().pass(&doc).unwrap().object("c").unwrap().1.pos);
+}

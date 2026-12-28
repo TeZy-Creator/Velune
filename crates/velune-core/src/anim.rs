@@ -342,7 +342,7 @@ fn set(doc: &mut Document, target: &str, v: Value) -> Result<()> {
 
 /// The document at a moment, without tracks.
 pub fn at(doc: &Document, ev: &Evaluator, t: f64) -> Result<Document> {
-    let mut p = Player::new(doc);
+    let mut p = Player::new(doc, ev)?;
     p.go(ev, t)?;
     Ok(p.doc)
 }
@@ -353,19 +353,27 @@ pub struct Player {
     tracks: BTreeMap<String, Arc<Track>>,
     /// Whether the project has a parameter of its own called t.
     own: bool,
+    sim: Option<Arc<crate::sim::Sim>>,
 }
 
 impl Player {
-    pub fn new(doc: &Document) -> Player {
+    pub fn new(doc: &Document, ev: &Evaluator) -> Result<Player> {
+        let sim = if crate::sim::any(doc) { Some(crate::sim::of(ev, doc)?) } else { None };
+        Ok(Player { sim, ..Player::bare(doc) })
+    }
+
+    /// Only what tracks do, without physics.
+    pub fn bare(doc: &Document) -> Player {
         let line = Timeline { tracks: BTreeMap::new(), ..doc.timeline.clone() };
         let copy = Document {
-            params: doc.params.clone(), materials: doc.materials.clone(), environment: doc.environment.clone(), objects: doc.objects.clone(), timeline: line,
+            params: doc.params.clone(), materials: doc.materials.clone(), environment: doc.environment.clone(), objects: doc.objects.clone(), timeline: line, moment: None,
         };
-        Player { doc: copy, tracks: doc.timeline.tracks.clone(), own: doc.params.contains_key("t") }
+        Player { doc: copy, tracks: doc.timeline.tracks.clone(), own: doc.params.contains_key("t"), sim: None }
     }
 
     pub fn go(&mut self, ev: &Evaluator, t: f64) -> Result<()> {
-        let Player { doc: out, tracks, own } = self;
+        let Player { doc: out, tracks, own, sim } = self;
+        out.moment = sim.as_ref().map(|s| crate::sim::Moment { sim: s.clone(), t });
         if !*own {
             out.params.insert("t".into(), json!(t));
         }
@@ -408,11 +416,13 @@ pub fn check<'a>(doc: &Document, ev: &Evaluator, changed: impl Iterator<Item = &
     times.sort_unstable();
     times.dedup();
     let step = times.len().div_ceil(12);
+    let mut player = Player::bare(doc);
     let moving = moving_shapes(doc);
     for t in times.into_iter().step_by(step) {
         let t = t as f64 / 1000.0;
-        let now = at(doc, ev, t)?;
-        let pass = ev.pass(&now)?;
+        player.go(ev, t)?;
+        let now = &player.doc;
+        let pass = ev.pass(now)?;
         for (id, o) in &now.objects {
             pass.world(id).with_context(|| format!("at {t:.2} s"))?;
             // Objects that are the same as at rest were checked there.
@@ -456,7 +466,7 @@ pub fn copy(doc: &mut Document, names: &BTreeMap<String, String>, shift: &dyn Fn
 // ---- commands ---------------------------------------------------------------------------------
 
 /// Makes room for the time `t`.
-fn reach(line: &mut Timeline, t: f64) {
+pub fn reach(line: &mut Timeline, t: f64) {
     line.duration = line.duration.max((t * 1000.0).round() / 1000.0);
 }
 
@@ -539,7 +549,10 @@ pub fn pose(doc: &mut Document, ev: &Evaluator, t: f64, commands: &[Value], ease
     if !(0.0..=3600.0).contains(&t) {
         bail!("t must be between 0 and 3600 seconds");
     }
-    let before = at(doc, ev, t)?;
+    // Physics stays out of it: it would have to run again for every little move.
+    let mut player = Player::bare(doc);
+    player.go(ev, t)?;
+    let before = player.doc;
     let mut after = before.clone();
     for c in commands {
         command::apply(&mut after, ev, command::parse(c)?).with_context(|| c["cmd"].as_str().unwrap_or("?").to_string())?;
@@ -721,7 +734,7 @@ pub fn moving(doc: &Document, shapes: &HashSet<String>) -> HashSet<String> {
         let t = &o.transform;
         t.position.iter().chain(&t.rotation).chain(&t.scale).chain(o.attach.iter().flat_map(|a| &a.offset)).any(timed)
     };
-    out.extend(doc.objects.iter().filter(|(_, o)| own(o)).map(|(k, _)| k.clone()));
+    out.extend(doc.objects.iter().filter(|(_, o)| own(o) || physics(o).is_some()).map(|(k, _)| k.clone()));
     // What hangs on something moving moves; a group's box follows everything in it.
     let mut holders: std::collections::HashMap<&str, Vec<&String>> = Default::default();
     for (id, o) in &doc.objects {
@@ -746,6 +759,10 @@ pub fn moving(doc: &Document, shapes: &HashSet<String>) -> HashSet<String> {
         }
     }
     out
+}
+
+fn physics(o: &Object) -> Option<crate::sim::Body> {
+    o.physics.as_ref().filter(|p| p.acts()).map(|p| p.body)
 }
 
 fn mentions(text: &str, names: &HashSet<&str>) -> bool {
@@ -788,6 +805,9 @@ pub fn moving_shapes(doc: &Document) -> HashSet<String> {
                     })
             })
         {
+            out.insert(id.clone());
+        }
+        if physics(o).is_some_and(|b| b != crate::sim::Body::Solid) {
             out.insert(id.clone());
         }
     }

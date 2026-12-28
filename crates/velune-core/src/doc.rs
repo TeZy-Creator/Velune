@@ -18,6 +18,9 @@ pub struct Document {
     pub objects: BTreeMap<String, Arc<Object>>,
     #[serde(skip_serializing_if = "is_default")]
     pub timeline: crate::anim::Timeline,
+    /// Set in the copy that stands for a moment: what physics has done by then.
+    #[serde(skip)]
+    pub moment: Option<crate::sim::Moment>,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -44,6 +47,9 @@ pub struct Object {
     /// Joints that bend this mesh.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rig: Vec<Bone>,
+    /// What physics does with it while the timeline runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<crate::sim::Physics>,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -222,6 +228,9 @@ pub struct Material {
     pub emissive: String,
     pub emissive_strength: f64,
     pub opacity: f64,
+    /// Clear like water or honey, 0..1: what is behind shows through, bent and tinted by `color` with depth.
+    /// Not for thin glass: that is `opacity`.
+    pub transmission: f64,
 }
 
 impl Default for Material {
@@ -238,6 +247,7 @@ impl Default for Material {
             emissive: "#000000".into(),
             emissive_strength: 0.0,
             opacity: 1.0,
+            transmission: 0.0,
         }
     }
 }
@@ -266,7 +276,7 @@ impl Material {
         if !(self.texture_scale > 1e-4 && self.texture_scale.is_finite() && (0.0..=3.0).contains(&self.bump)) {
             bail!("texture_scale must be positive and bump between 0 and 3");
         }
-        let unit = [("metallic", self.metallic), ("roughness", self.roughness), ("opacity", self.opacity), ("clearcoat", self.clearcoat)];
+        let unit = [("metallic", self.metallic), ("roughness", self.roughness), ("opacity", self.opacity), ("clearcoat", self.clearcoat), ("transmission", self.transmission)];
         for (n, v) in unit {
             if !(0.0..=1.0).contains(&v) {
                 bail!("{n} must be between 0 and 1");
@@ -350,6 +360,10 @@ pub struct Environment {
     pub bloom: f64,
     /// Darkening in corners and contacts, 0..1.
     pub ao: f64,
+    /// Physics: how fast things fall, m/s². The moon has 1.6.
+    pub gravity: f64,
+    /// Physics: moves cloth, m/s along the world axes. 3 is a breeze, 12 a storm.
+    pub wind: [f64; 3],
 }
 
 impl Default for Environment {
@@ -369,6 +383,8 @@ impl Default for Environment {
             exposure: 1.0,
             bloom: 0.15,
             ao: 0.6,
+            gravity: 9.81,
+            wind: [0.0; 3],
         }
     }
 }
@@ -385,6 +401,9 @@ impl Environment {
         }
         if !(ok(self.sun_softness, 1.0) && ok(self.bloom, 1.0) && ok(self.ao, 1.0)) {
             bail!("sun_softness, bloom and ao must be between 0 and 1");
+        }
+        if !ok(self.gravity, 100.0) || self.wind.iter().any(|w| !ok(w.abs(), 60.0)) {
+            bail!("gravity must be 0 to 100 and wind at most 60 m/s");
         }
         Ok(())
     }

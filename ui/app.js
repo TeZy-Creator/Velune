@@ -41,9 +41,9 @@ function header() {
   const b = $("#brush");
   b.hidden = S.tool !== "sculpt";
   if (!b.hidden && !b.childElementCount) {
-    const range = (k, max) => h("input", { type: "range", min: max / 200, max, step: max / 200, value: view.brush[k], oninput: (e) => (view.brush[k] = +e.target.value) });
-    b.append(h("select", { onchange: (e) => (view.brush.brush = e.target.value) }, ["inflate", "grab", "smooth", "flatten", "pinch"].map((x) => h("option", { value: x }, x[0].toUpperCase() + x.slice(1)))),
-      h("label", {}, "Size", range("radius", 1)), h("label", {}, "Strength", range("strength", 0.2)));
+    const range = (k, min, max) => h("input", { type: "range", min, max, step: 0.01, value: view.brush[k], oninput: (e) => (view.brush[k] = +e.target.value) });
+    b.append(h("select", { "aria-label": "Brush", title: "Shift smooths, Ctrl does the opposite", onchange: (e) => { view.brush.brush = e.target.value; e.target.blur(); } }, view.BRUSHES.map(([x, name]) => h("option", { value: x }, name))),
+      h("label", {}, "Size", range("size", 0.02, 0.6)), h("label", {}, "Strength", range("strength", 0.05, 1)));
   }
 }
 
@@ -231,6 +231,11 @@ function actions() {
   const [skin, ...bones] = [...S.objects.filter((o) => isMesh(o)), ...S.objects.filter((o) => object(o).kind === "group")];
   if (meshes === 1 && bones.length) put("Bind to joints", "The mesh bends when the selected groups turn", () => apply([{ cmd: "rig", id: skin, bones }], "Bind to joints"));
   if (meshes === 1 && object(skin).rig) put("Free from joints", "Keep the mesh as it was when it was bound", () => apply([{ cmd: "rig", id: skin }], "Free from joints"));
+  const bodies = S.objects.filter((o) => ["mesh", "group"].includes(object(o).kind));
+  if (bodies.length) for (const [body, name, note] of panels.BODIES) if (body !== "fixed" || bodies.some((o) => object(o).physics)) put(body === "fixed" ? "Physics: end" : `Physics: ${name.toLowerCase()}`, note, async () => {
+    await apply([{ cmd: "physics", ids: bodies, set: { body } }], `Physics: ${name.toLowerCase()}`);
+    if (["solid", "cloth", "liquid"].includes(body)) { time.rewind(); await time.play(); }
+  });
   put("Sun", "Add a sun that replaces the built-in one", add("light", { name: "Sun", position: [3, -3, 5], look_at: [0, 0, 0] }));
   put("Point light", "Add a lamp", add("light", { name: "Lamp", position: [1, -1, 2], light: { light: "point", intensity: 20 } }));
   put("Spot light", "Add a spot", add("light", { name: "Spot", position: [2, -2, 3], look_at: [0, 0, 0], light: { light: "spot", intensity: 60 } }));
@@ -347,6 +352,8 @@ async function main() {
   $$("#views button").forEach((b) => (b.onclick = () => view.look(b.dataset.view)));
   panels.openPalette.show = palette;
   panels.presetMenu.show = menu;
+  panels.physicsTime.freeze = (ids) => act({ cmd: "freeze", ids, t: +(S.time ?? 0).toFixed(3) }, "Keep as it is now").then(() => S.time !== null && time.toggle());
+  panels.physicsTime.play = () => { time.rewind(); time.play(); };
   panels.seeThrough.run = (id) => { view.setEye(id); refresh(); };
   panels.pickPicture.run = async (id) => { const image = await askPath("picture"); if (image) await act({ cmd: "set_material", id, set: { image } }, "Picture"); };
   [S.ops] = await Promise.all([api("ops"), view.start()]);

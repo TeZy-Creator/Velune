@@ -14,6 +14,7 @@ mod tests;
 
 pub use combine::{boolean, to_manifold};
 pub use contact::apart_from_itself;
+pub(crate) use organic::surface_nets;
 use crate::mesh::{Attr, Mesh};
 use crate::op::{Op, V3};
 use crate::select::Select;
@@ -49,7 +50,7 @@ impl std::hash::Hasher for Fx {
 type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
 
 /// `Select::verts`, without its set-building when the selection is everything.
-fn verts(select: &Select, m: &Mesh) -> Result<Vec<u32>> {
+pub(crate) fn verts(select: &Select, m: &Mesh) -> Result<Vec<u32>> {
     let Select { tag, side, normal, angle: _, material, faces, edges, verts, within, sharper_than, along, rim, invert } =
         select;
     let everything = !(*rim || *invert)

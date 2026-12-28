@@ -30,6 +30,8 @@ pub struct Evaluator {
     /// Mesh keys of objects seen before, by their address. The object is kept, so an address stays unique.
     seen: Mutex<rustc_hash::FxHashMap<usize, Seen>>,
     skins: Mutex<HashMap<u64, Skin>>,
+    /// The last few runs of physics.
+    pub(crate) sims: Mutex<Vec<Arc<crate::sim::Sim>>>,
 }
 
 pub type Extent = (DVec3, DVec3);
@@ -105,7 +107,7 @@ impl Evaluator {
         Some(m.clone())
     }
 
-    fn cached(&self, key: u64, make: impl FnOnce() -> Result<Mesh>) -> Result<Arc<Mesh>> {
+    pub(crate) fn cached(&self, key: u64, make: impl FnOnce() -> Result<Mesh>) -> Result<Arc<Mesh>> {
         if let Some(m) = self.find(key) {
             return Ok(m);
         }
@@ -186,6 +188,9 @@ impl<'a> Pass<'a> {
         if let Some(m) = self.worlds.borrow().get(id) {
             return Ok(*m);
         }
+        if let Some(m) = self.doc.moment.as_ref().and_then(|m| m.place(id)) {
+            return Ok(m);
+        }
         if self.doc.objects.get(id).is_some_and(|o| o.parent.is_none() && o.attach.is_none()) {
             let m = self.compute_world(id).with_context(|| format!("placing '{id}'"))?;
             self.worlds.borrow_mut().insert(id.into(), m);
@@ -208,7 +213,8 @@ impl<'a> Pass<'a> {
         if let Some(p) = &o.parent {
             m = self.world(p)? * m;
         }
-        if let Some(a) = &o.attach {
+        // Cloth and liquids go their own way: what they were attached to only counted at the start.
+        if let Some(a) = o.attach.as_ref().filter(|_| self.doc.moment.as_ref().is_none_or(|m| !m.holds(id))) {
             let own = match (&o.kind, a.at.strip_prefix("tag:")) {
                 (Kind::Mesh { .. }, Some(tag)) => m.transform_point3(self.tag_center(id, tag)?),
                 (Kind::Mesh { .. }, None) => match self.extent(id, m)? {
@@ -326,6 +332,11 @@ impl<'a> Pass<'a> {
     pub fn object(&self, id: &str) -> Result<(u64, Arc<Mesh>)> {
         if let Some(r) = self.known.borrow().get(id) {
             return Ok(r.clone());
+        }
+        if let Some(r) = self.doc.moment.as_ref().and_then(|m| m.shape(self.ev, id, || self.world(id))) {
+            let r = r?;
+            self.known.borrow_mut().insert(id.into(), r.clone());
+            return Ok(r);
         }
         let o = self.doc.object(id)?;
         let at = Arc::as_ptr(o) as usize;
@@ -450,6 +461,21 @@ impl<'a> Pass<'a> {
                     Ok(m)
                 })?;
                 Ok((key, mesh))
+            }
+            Op::Sculpt { strokes } if strokes.len() > 1 => {
+                // While somebody sculpts, only the last strokes are new: go on from the longest part that is known.
+                let (before, input) = self.node(object, &n.inputs[0])?;
+                let mut h = DefaultHasher::new();
+                ("strokes", before).hash(&mut h);
+                let keys = strokes.iter().map(|s| { serde_json::to_string(s)?.hash(&mut h); Ok(h.finish()) }).collect::<Result<Vec<u64>>>()?;
+                let mesh = self.ev.cached(keys[keys.len() - 1], || {
+                    let known = (0..keys.len() - 1).rev().find_map(|i| Some((i + 1, self.ev.find(keys[i])?)));
+                    let (done, from) = known.unwrap_or((0, input));
+                    let m = geom::run(&Op::Sculpt { strokes: strokes[done..].to_vec() }, id, &[from]).with_context(|| format!("node '{id}' (sculpt)"))?;
+                    m.check().with_context(|| format!("node '{id}' produced a broken mesh"))?;
+                    Ok(m)
+                })?;
+                Ok((keys[keys.len() - 1], mesh))
             }
             _ => {
                 let inputs = n.inputs.iter().map(|i| self.node(object, i)).collect::<Result<Vec<_>>>()?;
