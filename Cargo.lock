@@ -4837,7 +4837,7 @@ dependencies = [
 
 [[package]]
 name = "velune-app"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "velune-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4891,7 +4891,7 @@ dependencies = [
 
 [[package]]
 name = "velune-render"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4910,7 +4910,7 @@ dependencies = [
 
 [[package]]
 name = "velune-texture"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "version-compare"

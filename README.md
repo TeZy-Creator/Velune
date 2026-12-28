@@ -6,7 +6,7 @@
 
 ![A film camera, modeled and rendered in Velune](docs/camera.jpg)
 
-> **Early beta (0.6.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
+> **Early beta (0.6.1).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
 > the file format between versions. Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 
 ## What it makes
@@ -66,7 +66,7 @@ They are made for different things. [Blender](https://www.blender.org) is a comp
 [Sculta](https://github.com/wrong-nebula/sculta) is a small headless modeler for agents. Velune sits between them: a window for you, and tools
 for the agent, on one project.
 
-| | Velune 0.6.0 | Blender 5 | Sculta 0.5.1 |
+| | Velune 0.6.1 | Blender 5 | Sculta 0.5.1 |
 |---|---|---|---|
 | Made for | people and agents together | people | agents |
 | Window with a 3D view | yes | yes, far more complete | no |

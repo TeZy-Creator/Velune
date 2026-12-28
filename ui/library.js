@@ -52,9 +52,12 @@ export function start() {
   $("#library-open").onclick = toggle;
   $("input", el).oninput = fill;
   $("input", el).onkeydown = (e) => e.key === "Escape" && toggle();
-  const canvas = $("#view");
-  canvas.ondragover = (e) => { if (held) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } };
-  canvas.ondrop = (e) => { if (!held) return; e.preventDefault(); held(e); held = null; canvas.focus(); };
+  // All of the scene takes pieces, also where the examples of an empty project cover it.
+  const scene = $("main");
+  scene.ondragover = (e) => { if (held) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } };
+  scene.ondrop = (e) => { if (!held) return; e.preventDefault(); held(e); held = null; $("#view").focus(); };
+  // A file dropped on the window would replace the page.
+  for (const kind of ["dragover", "drop"]) addEventListener(kind, (e) => e.dataTransfer?.types.includes("Files") && e.preventDefault());
   $("#examples").replaceChildren(...EXAMPLES.map(([id, name]) => h("button.tile", { onclick: () => attempt(async () => { await post(`/example/${id}`); select([]); await sync(); view.frame(); }) }, h("img", { src: `examples/${id}.webp`, alt: "" }), h("span", {}, name))));
   onSync(() => ($("#empty").hidden = Object.keys(S.doc.objects).length > 0));
 }

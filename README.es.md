@@ -6,7 +6,7 @@
 
 ![Una cámara de fotos modelada y dibujada en Velune](docs/camera.jpg)
 
-> **Beta temprana (0.6.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
+> **Beta temprana (0.6.1).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
 > fallos, y el formato de los proyectos puede cambiar entre versiones. Solo se ha compilado y probado en Windows. El instalador no está firmado, así
 > que Windows puede mostrar un aviso.
 

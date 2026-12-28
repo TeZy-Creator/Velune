@@ -80,6 +80,7 @@ pub fn run(app: Arc<App>, runtime: tokio::runtime::Runtime, file: Option<PathBuf
                 .title("Velune")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(960.0, 600.0)
+                .disable_drag_drop_handler() // on Windows it keeps dragging inside the page from working
                 .build()?;
             Ok(())
         })
