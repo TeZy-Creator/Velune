@@ -12,9 +12,11 @@
 <header>
   <button id="file" class="menu" aria-haspopup="menu"><b id="filename">Untitled</b><span id="unsaved" hidden title="Unsaved changes">•</span></button>
   <button id="add" title="Add or do anything (Ctrl K)">Add <kbd>Ctrl K</kbd></button>
+  <button id="library-open" title="Ready-made pieces and materials (L)" aria-pressed="false">Library</button>
   <div class="seg" id="modes" role="radiogroup" aria-label="Select"></div>
   <div class="seg" id="tools" role="radiogroup" aria-label="Tool"></div>
   <span class="grow"></span>
+  <button id="news" hidden></button>
   <div id="agents">
     <span id="activity" aria-live="polite"></span>
     <label>Agents <select id="policy" title="What agents may do without asking">
@@ -31,6 +33,7 @@
   <section id="params"><h2>Parameters <button data-add title="New parameter">+</button></h2><div class="list"></div></section>
   <section id="materials"><h2>Materials <button data-add title="New material">+</button></h2><div class="list"></div></section>
 </aside>
+<section id="library" aria-label="Library" hidden><input type="text" placeholder="Search the library" aria-label="Search the library" autocomplete="off" spellcheck="false"><div class="list"></div></section>
 <main>
   <canvas id="view" tabindex="0" aria-label="3D view"></canvas>
   <svg id="gizmo" aria-hidden="true"></svg>
@@ -39,7 +42,11 @@
     <button data-view="iso" title="Perspective (0)">3D</button><button data-view="front" title="Front (7)">Front</button><button data-view="right" title="Right (8)">Right</button><button data-view="top" title="Top (9)">Top</button><button data-view="edges" title="Show polygon edges (X)">Edges</button>
   </div>
   <div id="brush" hidden></div>
-  <div id="empty" hidden><p>Empty project</p><p><button id="empty-add">Add a shape</button> or <button id="empty-connect">connect an agent</button></p></div>
+  <div id="empty" hidden>
+    <p class="actions"><button id="empty-library" class="go">Open the library</button><button id="empty-add">Add a shape</button><button id="empty-connect">Connect an agent</button></p>
+    <h2>Or start from an example</h2>
+    <div id="examples" class="tiles"></div>
+  </div>
   <div id="proposals"></div>
   <div id="toast" role="alert" hidden></div>
 </main>

@@ -9,20 +9,21 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-pub async fn pick(a: &Value) -> Result<Value> {
+pub async fn pick(app: &App, a: &Value) -> Result<Value> {
+    let project = app.say("Velune project", "Proyecto de Velune");
     let d = AsyncFileDialog::new();
     let models: &[&str] = &["glb", "gltf", "obj", "stl"];
     let name = a["name"].as_str().unwrap_or("untitled");
     let file = match a["mode"].as_str().unwrap_or("") {
-        "open" => d.add_filter("Velune project", &["velune", "forma"]).pick_file().await,
-        "save" => d.add_filter("Velune project", &["velune"]).set_file_name(format!("{name}.velune")).save_file().await,
-        "import" => d.add_filter("3D models", models).pick_file().await,
-        "picture" => d.add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file().await,
+        "open" => d.add_filter(project, &["velune", "forma"]).pick_file().await,
+        "save" => d.add_filter(project, &["velune"]).set_file_name(format!("{name}.velune")).save_file().await,
+        "import" => d.add_filter(app.say("3D models", "Modelos 3D"), models).pick_file().await,
+        "picture" => d.add_filter(app.say("Pictures", "Imágenes"), &["png", "jpg", "jpeg"]).pick_file().await,
         "export" => {
             let d = d.add_filter("glTF binary", &["glb"]).add_filter("Wavefront OBJ", &["obj"]).add_filter("STL", &["stl"]);
             d.set_file_name(format!("{name}.glb")).save_file().await
         }
-        "video" => d.add_filter("MP4 video", &["mp4"]).set_file_name(format!("{name}.mp4")).save_file().await,
+        "video" => d.add_filter(app.say("MP4 video", "Video MP4"), &["mp4"]).set_file_name(format!("{name}.mp4")).save_file().await,
         m => anyhow::bail!("unknown dialog '{m}'"),
     };
     Ok(json!({"path": file.map(|f| f.path().to_path_buf())}))
@@ -91,8 +92,8 @@ pub fn run(app: Arc<App>, runtime: tokio::runtime::Runtime, file: Option<PathBuf
                 std::thread::spawn(move || {
                     let r = MessageDialog::new()
                         .set_level(MessageLevel::Warning)
-                        .set_title("Unsaved changes")
-                        .set_description("Save the project before closing?")
+                        .set_title(app.say("Unsaved changes", "Cambios sin guardar"))
+                        .set_description(app.say("Save the project before closing?", "¿Guardar el proyecto antes de cerrar?"))
                         .set_buttons(MessageButtons::YesNoCancel)
                         .show();
                     let close = match r {
@@ -119,14 +120,14 @@ fn save(app: &App) -> bool {
     let params = if has_file {
         Value::Null
     } else {
-        let d = rfd::FileDialog::new().add_filter("Velune project", &["velune"]).set_file_name("untitled.velune");
+        let d = rfd::FileDialog::new().add_filter(app.say("Velune project", "Proyecto de Velune"), &["velune"]).set_file_name("untitled.velune");
         let Some(p) = d.save_file() else { return false };
         json!({"path": p, "overwrite": true}) // the dialog already asked
     };
     match app.human("save", params) {
         Ok(_) => true,
         Err(e) => {
-            MessageDialog::new().set_level(MessageLevel::Error).set_title("Not saved").set_description(format!("{e:#}")).show();
+            MessageDialog::new().set_level(MessageLevel::Error).set_title(app.say("Not saved", "No se guardó")).set_description(format!("{e:#}")).show();
             false
         }
     }

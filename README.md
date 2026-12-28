@@ -6,7 +6,7 @@
 
 ![A film camera, modeled and rendered in Velune](docs/camera.jpg)
 
-> **Early beta (0.5.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
+> **Early beta (0.6.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
 > the file format between versions. Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 
 ## What it makes
@@ -25,6 +25,10 @@ project is in [`examples`](examples) to open, take apart and change.
 | ![Camera from above](docs/camera2.jpg) | ![Café at night](docs/cafe-night.jpg) |
 | *Leather, knurled dials, engraved numbers* | *The same café with another light preset* |
 
+![A village with houses, trees, a car, people and animals](docs/village.jpg)
+
+*Made only of pieces from the library: 50 of them, all editable*
+
 ![Honey runs over pancakes, then berries fall on them](docs/breakfast.webp)
 
 *Honey, butter and berries fall by themselves; the tablecloth got its folds the same way. [Video](docs/breakfast.mp4)*
@@ -42,6 +46,8 @@ picture of 800 × 600 takes about 0.03 s once the graphics card is warm.
 
 - **Recipes, not dead meshes.** Every object is a graph of steps (primitives, sweeps, blobs, booleans, bevels, sculpting,
   scatter…) that stay editable. Numbers can be expressions over named parameters.
+- **A library to start with.** 50 pieces (furniture, trees, houses, a car, people and animals with joints) and 48 materials. Click one, or drag it
+  to where it belongs: a mug onto a table, a picture onto a wall. Agents add them with one command, `add_piece`.
 - **Everything moves.** Keys or formulas on any value: places, light, colours, lenses, text, parameters. Bones without weight
   painting, ready-made motions, a timeline that records what you do. Export as video (MP4) or animated GLB.
 - **Physics without a degree.** Say what a thing is, solid, cloth or liquid (from water to honey), and press play. Everything visible is an
@@ -60,7 +66,7 @@ They are made for different things. [Blender](https://www.blender.org) is a comp
 [Sculta](https://github.com/wrong-nebula/sculta) is a small headless modeler for agents. Velune sits between them: a window for you, and tools
 for the agent, on one project.
 
-| | Velune 0.5.0 | Blender 5 | Sculta 0.5.1 |
+| | Velune 0.6.0 | Blender 5 | Sculta 0.5.1 |
 |---|---|---|---|
 | Made for | people and agents together | people | agents |
 | Window with a 3D view | yes | yes, far more complete | no |
@@ -71,7 +77,7 @@ for the agent, on one project.
 | Solids, cloth and liquids | yes, simple and quick | yes, professional | no |
 | UV editing, smoke and fire, compositing | no | yes | UV unwrap only |
 | STEP export | no | no | yes |
-| Size on disk | 38 MB | [about 950 MB][s] | 8 MB |
+| Size on disk | 41 MB | [about 950 MB][s] | 8 MB |
 | Licence | MIT or Apache-2.0 | GPL | GPL-3.0 |
 
 ### Velune and Sculta, same computer
@@ -131,6 +137,11 @@ cargo test --workspace
 
 Try the projects in [`examples`](examples): `gears`, `walker`, `breakfast` and `tank` move. Installer: `cd crates/velune-app && npx @tauri-apps/cli@2 build`.
 
+An empty project offers the library and eight examples. The UI speaks English and Spanish: it follows your system, and the file menu changes it.
+
+Velune works offline. Once a day the window asks GitHub which version is the newest, and says so if there is one; it sends nothing about you or
+your project.
+
 ## Connect an agent
 
 ```sh
@@ -146,6 +157,8 @@ project for you to open. `velune serve` runs without a window and offers the UI 
 |---|---|
 | Orbit, pan, zoom | right or middle drag, with Shift, wheel |
 | Add or do anything | Ctrl K or Space |
+| Library | L |
+| The whole piece, then one part of it | click, click again |
 | Object, face, edge, vertex | 1 2 3 4 |
 | Select, move, rotate, scale, push, sculpt | Q W E R T B |
 | Frame, views | F, 0 7 8 9 |

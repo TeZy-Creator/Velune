@@ -1,7 +1,22 @@
 // Shared state and the connection to the Velune core. The core owns the document; the UI only mirrors it.
+import ES from "./es.js";
+
+export const lang = localStorage.lang ?? (navigator.language.startsWith("es") ? "es" : "en");
+/** Text of the UI in the person's language: t("Undo") or t`Delete ${name}`. What has no translation stays as it is. */
+export function t(text, ...values) {
+  const key = Array.isArray(text) ? text.join("{}") : text;
+  if (lang !== "es" || typeof key !== "string") return values.length ? String.raw({ raw: text }, ...values) : key;
+  // Messages of the core have their numbers and names inside: "3 faces have no area".
+  if (!values.length && !(key in ES)) values = key.match(INSIDE) ?? [];
+  const found = ES[key] ?? ES[key.replace(INSIDE, "{}")];
+  return found === undefined ? (Array.isArray(text) ? String.raw({ raw: text }, ...values) : key) : found.replace(/{}/g, () => values.shift());
+}
+const INSIDE = /'[^']*'|\[[^\]]*\]|\d+(\.\d+)?/g;
 export const $ = (q, el = document) => el.querySelector(q);
 export const $$ = (q, el = document) => [...el.querySelectorAll(q)];
 
+/** A name somebody gave: shown as it is, never translated. */
+export const own = (name) => document.createTextNode(name);
 /** Small DOM builder: h("div.cls", {onclick, title}, ...children) */
 export function h(tag, props = {}, ...children) {
   const [name, ...cls] = tag.split(".");
@@ -9,11 +24,12 @@ export function h(tag, props = {}, ...children) {
   if (cls.length) el.className = cls.join(" ");
   for (const [k, v] of Object.entries(props)) {
     if (v === undefined || v === null || v === false) continue;
-    if (k.startsWith("on")) el[k] = v;
+    if (["title", "placeholder", "aria-label"].includes(k)) el.setAttribute(k, t(v));
+    else if (k.startsWith("on")) el[k] = v;
     else if (k in el && k !== "list" && k !== "style") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false).map((c) => t(c)));
   return el;
 }
 
@@ -43,11 +59,13 @@ export const S = {
 
 export const primary = () => S.objects.at(-1);
 export const object = (id = primary()) => S.doc.objects[id];
+/** An object and everything that hangs on it. */
+export const family = (id) => [id, ...Object.keys(S.doc.objects).filter((k) => S.doc.objects[k].parent === id).flatMap(family)];
 export const isMesh = (id = primary()) => object(id)?.kind === "mesh";
 
 export async function request(path, body, method = "POST") {
   // Physics can take seconds: say so instead of standing still.
-  const slow = /^\/(clip|api\/(document|view))$/.test(path) && setTimeout(() => toast("Working out the movement…", true), 700);
+  const slow = /^\/(clip|api\/(document|view|open))$/.test(path) && setTimeout(() => toast("Working out the movement…", true), 700);
   const r = await fetch(path, {
     method, headers: { Authorization: `Bearer ${sessionStorage.token}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -66,12 +84,12 @@ export const api = (method, params) => post(`/api/${method}`, params ?? null);
 
 let toastTimer;
 export function toast(text, info = false) {
-  const t = $("#toast");
-  t.textContent = text;
-  t.classList.toggle("info", info);
-  t.hidden = false;
+  const box = $("#toast");
+  box.textContent = t(text);
+  box.classList.toggle("info", info);
+  box.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), info ? 3500 : 9000);
+  toastTimer = setTimeout(() => (box.hidden = true), info ? 3500 : 9000);
 }
 
 /** Runs something that may be refused and shows why instead of failing silently. */

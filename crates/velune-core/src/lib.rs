@@ -10,6 +10,7 @@ pub mod io;
 pub mod look;
 pub mod mesh;
 pub mod op;
+pub mod pieces;
 pub mod reference;
 pub mod rig;
 pub mod select;

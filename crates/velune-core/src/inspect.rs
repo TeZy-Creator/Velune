@@ -6,6 +6,8 @@ use crate::mesh::{CHUNK, Face, Mesh, Use, each};
 use crate::select::Select;
 use anyhow::Result;
 use glam::{DAffine3, DVec3};
+use manifold_rust::collider::distance_triangle_triangle_squared;
+use manifold_rust::linalg::Vec3;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -357,8 +359,46 @@ fn gap(a: &Part, b: &Part, search: f64) -> Option<f64> {
     if a.world.faces.len() + b.world.faces.len() > EXACT_LIMIT {
         return None;
     }
-    let reach = search.min((a.max.max(b.max) - a.min.min(b.min)).length() * 1.01);
-    Some(a.solid()?.min_gap(b.solid()?, reach))
+    if search.is_infinite() {
+        return Some(apart(a, b));
+    }
+    Some(a.solid()?.min_gap(b.solid()?, search))
+}
+
+/// Distance between surfaces however far away. A first guess along the vertices rules out nearly every pair of triangles.
+fn apart(a: &Part, b: &Part) -> f64 {
+    type Tri = [DVec3; 3];
+    let nearest = |m: &Mesh, p: DVec3| m.pos.iter().copied().min_by(|x, y| x.distance_squared(p).total_cmp(&y.distance_squared(p))).unwrap_or(p);
+    let mut p = (b.min + b.max) / 2.0;
+    let mut best = f64::INFINITY;
+    for m in [&a.world, &b.world, &a.world, &b.world] {
+        let q = nearest(m, p);
+        (best, p) = (p.distance(q), q);
+    }
+    let boxed = |t: &Tri| (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+    let gap = |a: (DVec3, DVec3), b: (DVec3, DVec3)| (a.0 - b.1).max(b.0 - a.1).max(DVec3::ZERO).length();
+    let close = |m: &Mesh, other: &Part| {
+        let tris = m.triangles().into_iter().map(|(t, _)| t.map(|v| m.pos[v as usize]));
+        let mut out: Vec<_> = tris.map(|t| (gap(boxed(&t), (other.min, other.max)), boxed(&t), t)).filter(|t| t.0 < best).collect();
+        out.sort_by(|x, y| x.0.total_cmp(&y.0));
+        out
+    };
+    let (ours, theirs) = (close(&a.world, b), close(&b.world, a));
+    let plain = |t: &Tri| t.map(|p| Vec3::new(p.x, p.y, p.z));
+    for (da, box_a, t) in &ours {
+        if *da >= best {
+            break;
+        }
+        for (db, box_b, u) in &theirs {
+            if *db >= best {
+                break;
+            }
+            if gap(*box_a, *box_b) < best {
+                best = best.min(distance_triangle_triangle_squared(plain(t), plain(u)).sqrt());
+            }
+        }
+    }
+    best
 }
 
 /// Problems of every visible object, plus how parts relate in space.
@@ -389,7 +429,9 @@ pub fn validate(pass: &Pass, only: Option<&BTreeSet<String>>) -> Result<Value> {
     }
     // Parts closer than this count as touching.
     let touch = 1e-4;
-    let mut group: Vec<usize> = (0..parts.len()).collect();
+    // The ground is one more member: parts that both stand on it need no comparing.
+    let ground = parts.len();
+    let mut group: Vec<usize> = (0..ground).map(|i| if parts[i].min.z <= touch { ground } else { i }).chain([ground]).collect();
     fn root(g: &mut [usize], mut i: usize) -> usize {
         while g[i] != i {
             g[i] = g[g[i]];
@@ -406,16 +448,14 @@ pub fn validate(pass: &Pass, only: Option<&BTreeSet<String>>) -> Result<Value> {
             // Open or very dense meshes fall back to "boxes touch".
             if gap(a, b, touch * 2.0).is_none_or(|g| g <= touch) {
                 let (x, y) = (root(&mut group, i), root(&mut group, j));
-                group[x] = y;
+                group[x.min(y)] = x.max(y);
             }
         }
     }
-    let grounded: BTreeSet<usize> =
-        (0..parts.len()).filter(|&i| parts[i].min.z <= touch).map(|i| root(&mut group, i)).collect();
     for i in 0..parts.len() {
         let r = root(&mut group, i);
         let wanted = only.is_none_or(|s| s.contains(&parts[i].id));
-        if !wanted || grounded.contains(&r) || parts.len() < 2 {
+        if !wanted || r == root(&mut group, ground) || parts.len() < 2 {
             continue;
         }
         let mut near: Option<(f64, usize)> = None;

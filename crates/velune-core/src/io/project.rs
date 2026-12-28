@@ -102,11 +102,15 @@ pub fn save(path: &Path, doc: &Document, base: &Document, history: Vec<Record>, 
 
 pub fn load(path: &Path, ev: &Evaluator) -> Result<File> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let head: Value = serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Velune project", path.display()))?;
+    read(&bytes, ev).with_context(|| format!("cannot open {}", path.display()))
+}
+
+pub fn read(bytes: &[u8], ev: &Evaluator) -> Result<File> {
+    let head: Value = serde_json::from_slice(bytes).context("this is not a Velune project")?;
     match head.get("velune").or(head.get("forma")).and_then(Value::as_u64) {
         Some(v) if v <= VERSION as u64 => {}
         Some(v) => bail!("this project was made by a newer Velune (format {v})"),
-        None => bail!("{} is not a Velune project", path.display()),
+        None => bail!("this is not a Velune project"),
     }
     let mut file: File = serde_json::from_value(head).context("the project file is damaged")?;
     for (id, raw) in std::mem::take(&mut file.meshes) {

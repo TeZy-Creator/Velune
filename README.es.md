@@ -6,7 +6,7 @@
 
 ![Una cámara de fotos modelada y dibujada en Velune](docs/camera.jpg)
 
-> **Beta temprana (0.5.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
+> **Beta temprana (0.6.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
 > fallos, y el formato de los proyectos puede cambiar entre versiones. Solo se ha compilado y probado en Windows. El instalador no está firmado, así
 > que Windows puede mostrar un aviso.
 
@@ -26,6 +26,10 @@ están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
 | ![La cámara desde arriba](docs/camera2.jpg) | ![El café de noche](docs/cafe-night.jpg) |
 | *Cuero, perillas estriadas y números grabados* | *El mismo café con otra luz* |
 
+![Un pueblo con casas, árboles, un auto, personas y animales](docs/village.jpg)
+
+*Hecho solo con piezas de la biblioteca: son 50 y todas se pueden cambiar*
+
 ![Miel cayendo sobre unos panqueques, y después frutos](docs/breakfast.webp)
 
 *La miel, la mantequilla y los frutos caen solos; el mantel hizo sus pliegues igual. [Video](docs/breakfast.mp4)*
@@ -39,6 +43,8 @@ están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
 En una compu de 2015, calcular la geometría de la cámara toma 0.08 s, la de la sala 0.04 s y la de los engranajes 0.8 s.
 
 - **Recetas, no mallas muertas.** Cada objeto es una lista de pasos que siempre se pueden cambiar.
+- **Una biblioteca para empezar.** 50 piezas (muebles, árboles, casas, un auto, personas y animales con articulaciones) y 48 materiales. Haz clic, o
+  arrástralas a su lugar: una taza a la mesa, un cuadro a la pared. Los agentes las añaden con un solo comando, `add_piece`.
 - **Casi todo se anima.** Posición, luces, colores, cámara, desenfoque, textos y parámetros. Personajes con huesos sin pintar pesos,
   9 movimientos listos y una línea de tiempo que graba lo que haces.
 - **Física sin complicarse.** Di qué es cada cosa, sólido, tela o líquido (del agua a la miel), y dale a reproducir. Todo lo visible ya es
@@ -50,8 +56,12 @@ En una compu de 2015, calcular la geometría de la cámara toma 0.08 s, la de la
 
 ## Empezar
 
-Descarga el instalador en [Releases](https://github.com/TeZy-Creator/Velune/releases), abre `examples/gears.velune` y pulsa `P`.
-Con `A` abres la línea de tiempo y con `Ctrl K` haces cualquier otra cosa.
+Descarga el instalador en [Releases](https://github.com/TeZy-Creator/Velune/releases). Un proyecto vacío te ofrece la biblioteca y ocho ejemplos; abre
+«Engranajes» y pulsa `P`. Está en español e inglés: sigue el idioma de tu sistema, y se cambia en el menú del archivo.
+Con `L` abres la biblioteca, con `A` la línea de tiempo y con `Ctrl K` haces cualquier otra cosa.
+
+Velune funciona sin internet. Una vez al día la ventana le pregunta a GitHub cuál es la última versión y te avisa si hay una nueva; no envía nada sobre
+ti ni tu proyecto.
 
 Para conectar Claude Code: `claude mcp add velune -- "ruta\a\velune.exe" mcp`
 

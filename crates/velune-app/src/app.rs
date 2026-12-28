@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::watch;
 
@@ -26,6 +27,8 @@ pub struct App {
     activity: Mutex<VecDeque<Activity>>,
     renderer: Mutex<Option<Headless>>,
     pub drafts: Mutex<crate::draft::Known>,
+    /// The language of the UI, for the dialogs that the UI does not draw itself.
+    pub spanish: AtomicBool,
 }
 
 impl Default for App {
@@ -36,6 +39,7 @@ impl Default for App {
             activity: Default::default(),
             renderer: Default::default(),
             drafts: Default::default(),
+            spanish: Default::default(),
         }
     }
 }
@@ -77,6 +81,21 @@ impl App {
 
     pub fn human(&self, method: &str, params: Value) -> Result<Value> {
         self.call(&Actor::Human, method, params)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn say(&self, en: &'static str, es: &'static str) -> &'static str {
+        if self.spanish.load(std::sync::atomic::Ordering::Relaxed) { es } else { en }
+    }
+
+    pub fn open_example(&self, bytes: &[u8]) -> Result<()> {
+        let rev = {
+            let mut s = self.session();
+            s.open_example(bytes)?;
+            s.rev
+        };
+        self.changed.send_modify(|c| c.0 = rev);
+        Ok(())
     }
 
     pub fn open_or_create(&self, path: &Path) -> Result<()> {

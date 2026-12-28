@@ -2,7 +2,7 @@
 use crate::anim::{self, Ease, Motion};
 use crate::doc::*;
 use crate::eval::{Evaluator, Pass};
-use crate::look;
+use crate::{look, pieces};
 use crate::mesh::Mesh;
 use crate::sim::{Body, Physics};
 use anyhow::{Context, Result, anyhow, bail};
@@ -61,6 +61,16 @@ pub enum Command {
         material: Option<String>,
         light: Option<Light>,
         camera: Option<Camera>,
+    },
+    /// Add a ready-made piece from the library, in real size, standing on its position and facing -Y: {"cmd":"add_piece","piece":"chair","position":[0,1,0],"rotation":[0,0,180]}. Its parts get ids like chair_seat and stay editable; its materials are shared by all copies.
+    AddPiece {
+        piece: String,
+        id: Option<String>,
+        name: Option<String>,
+        parent: Option<String>,
+        position: Option<Num3>,
+        rotation: Option<Num3>,
+        scale: Option<Num3>,
     },
     /// Change any given property of an object. An empty string clears parent or material. Reparenting keeps the object where it is.
     UpdateObject {
@@ -346,6 +356,18 @@ fn check_refs(doc: &Document, parent: &Option<String>, material: &Option<String>
     Ok(())
 }
 
+/// A copy that refers to the copies of its parent, joints and what it is attached to.
+fn renamed(o: &Object, names: &BTreeMap<String, String>) -> Object {
+    let mut o = o.clone();
+    let joints = o.rig.iter_mut().map(|b| &mut b.id);
+    for id in o.parent.iter_mut().chain(o.attach.as_mut().and_then(|a| a.to.object.as_mut())).chain(joints) {
+        if let Some(n) = names.get(id) {
+            id.clone_from(n);
+        }
+    }
+    o
+}
+
 /// Applies one command. On error the document may be half changed: callers work on a copy.
 pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
     match cmd {
@@ -402,6 +424,37 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
             doc.objects.insert(id.clone(), Arc::new(o));
             if let Some(t) = look_at {
                 aim(doc, ev, &id, t)?;
+            }
+        }
+        Command::AddPiece { piece, id, name, parent, position, rotation, scale } => {
+            let (about, part) = pieces::build(&piece, ev)?;
+            let id = match id {
+                Some(id) => id,
+                None => unique_id(&piece, |s| doc.objects.contains_key(s)),
+            };
+            let name = name.or_else(|| Some(about.name.clone()));
+            apply(doc, ev, Command::AddObject { name, id: Some(id.clone()), kind: NewKind::Group, nodes: vec![], parent, position, rotation, scale, look_at: None, material: None, light: None, camera: None })?;
+            for (k, m) in part.materials {
+                doc.materials.entry(k).or_insert(m);
+            }
+            // One object needs no group around it.
+            if part.objects.len() == 1 {
+                let from = part.objects.into_values().next().unwrap();
+                let to = doc.object_mut(&id)?;
+                (to.kind, to.material) = (from.kind.clone(), from.material.clone());
+                return Ok(());
+            }
+            let mut names: BTreeMap<String, String> = BTreeMap::new();
+            for s in part.objects.keys() {
+                let base = format!("{id}_{s}");
+                check_id(&base)?;
+                names.insert(s.clone(), unique(&base, |x| doc.objects.contains_key(x) || names.values().any(|n| n == x)));
+            }
+            for (from, o) in &part.objects {
+                let mut o = renamed(o, &names);
+                o.parent = o.parent.or_else(|| Some(id.clone()));
+                o.name = from.replace('_', " ");
+                doc.objects.insert(names[from].clone(), Arc::new(o));
             }
         }
         Command::UpdateObject {
@@ -512,7 +565,7 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
                     names.insert(s.clone(), unique(&base, taken));
                 }
                 for (from, to) in &names {
-                    let mut o = (**doc.object(from)?).clone();
+                    let mut o = renamed(doc.object(from)?, &names);
                     if *from == id {
                         let mut t = o.transform.matrix(&params)?;
                         // The offset is given in world axes.
@@ -524,20 +577,11 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
                             }
                         }
                         o.name = if new_id.is_some() { to.clone() } else { format!("{} {}", o.name, i + 1) };
-                    } else {
-                        o.parent = o.parent.map(|p| names.get(&p).cloned().unwrap_or(p));
-                    }
-                    // Attachments inside the copied group follow the copy.
-                    if let Some(t) = o.attach.as_mut().and_then(|a| a.to.object.as_mut()) {
-                        *t = names.get(t).cloned().unwrap_or(t.clone());
                     }
                     if linked && matches!(o.kind, Kind::Mesh { .. }) {
                         let op = json!({"op": "object", "object": from, "space": "local"});
                         let n = make_node(op.as_object().unwrap().clone(), &[], None)?;
                         o.kind = Kind::Mesh { output: n.id.clone(), nodes: vec![n] };
-                    }
-                    for b in &mut o.rig {
-                        b.id = names.get(&b.id).cloned().unwrap_or(b.id.clone());
                     }
                     o.locked = false;
                     doc.objects.insert(to.clone(), Arc::new(o));

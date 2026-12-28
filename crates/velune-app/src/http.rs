@@ -21,6 +21,12 @@ use std::time::Duration;
 #[folder = "../../ui"]
 struct Ui;
 
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../examples"]
+struct Examples;
+
+const RELEASES: &str = "https://github.com/TeZy-Creator/Velune/releases";
+
 pub struct Started {
     pub port: u16,
     /// UI address including the human token.
@@ -69,6 +75,8 @@ pub async fn start(app: Arc<App>, port: Option<u16>) -> Result<Started> {
         .route("/render", post(render))
         .route("/pick", post(pick))
         .route("/info", get(info))
+        .route("/example/{name}", post(example))
+        .route("/releases", post(releases))
         .layer(guard(&human_token));
     let router = agents
         .merge(people)
@@ -201,18 +209,40 @@ async fn render(State(app): State<Arc<App>>, Json(args): Json<Value>) -> Respons
     answer(blocking(move || tools::render(&app, args)).await)
 }
 
-async fn pick(Json(a): Json<Value>) -> Response {
+async fn pick(State(app): State<Arc<App>>, Json(a): Json<Value>) -> Response {
     #[cfg(feature = "desktop")]
-    return answer(crate::desktop::pick(&a).await);
+    return answer(crate::desktop::pick(&app, &a).await);
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = a;
+        let _ = (app, a);
         answer(Err(anyhow::anyhow!("no file dialogs here; type a path")))
     }
 }
 
-/// What a person needs to connect an agent.
-async fn info() -> Response {
+async fn example(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
+    let run = move || {
+        let f = Examples::get(&format!("{name}.velune")).ok_or_else(|| anyhow::anyhow!("no example '{name}'"))?;
+        app.open_example(&f.data).map(|_| json!({"status": "opened"}))
+    };
+    answer(blocking(run).await)
+}
+
+/// Shows the download page in the person's browser; the app window itself stays on the project.
+async fn releases() -> Response {
+    let open = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    answer(std::process::Command::new(open).arg(RELEASES).spawn().map(|_| json!({"url": RELEASES})).map_err(Into::into))
+}
+
+#[derive(Deserialize)]
+struct Language {
+    lang: Option<String>,
+}
+
+/// What a person needs to connect an agent. The UI tells its language here.
+async fn info(State(app): State<Arc<App>>, Query(ui): Query<Language>) -> Response {
+    if let Some(l) = ui.lang {
+        app.spanish.store(l == "es", std::sync::atomic::Ordering::Relaxed);
+    }
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "velune".into());
     Json(json!({"exe": exe, "version": env!("CARGO_PKG_VERSION")})).into_response()
 }
@@ -229,9 +259,10 @@ async fn asset(r: Request) -> Response {
         "css" => "text/css; charset=utf-8",
         "wasm" => "application/wasm",
         "svg" => "image/svg+xml",
+        "webp" => "image/webp",
         "woff2" => "font/woff2",
         _ => "application/octet-stream",
     };
-    let csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'";
+    let csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.github.com; frame-ancestors 'none'";
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::CONTENT_SECURITY_POLICY, csp)], f.data).into_response()
 }

@@ -158,6 +158,17 @@ Add a variant with doc comments to `Op` (`op.rs`), implement it in `geom/`, add 
 validation of parameters and the form in the UI follow from the type. Generators are also listed in
 `reference::GENERATORS`.
 
+## Adding a piece to the library
+
+A piece is a list of ordinary `add_object` fields in `crates/velune-core/src/pieces.json`, with its materials and, in `then`, commands to run
+afterwards (binding joints, say). It stands on the origin, faces -Y and has its real size. `add_piece` builds it in an empty document and copies
+the objects over under new ids. Its picture is `ui/pieces/<id>.webp`, 168 × 168 on `#2d2f33`. `tests/library.rs` checks all of them.
+
+## The UI in another language
+
+`ui/es.js` maps the English text to the Spanish one, `{}` being names and numbers. `h()` in `state.js` looks up every text it puts on the page,
+so only composed texts need `` t`…` ``. What has no entry shows in English; messages of refused commands are not translated.
+
 ## Known limits
 
 - No UV editing. glTF import keeps materials and drops textures, animations and skins.

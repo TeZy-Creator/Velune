@@ -791,6 +791,13 @@ impl Session {
         io::project::save(path, &self.doc, base, history.collect(), &self.ev)
     }
 
+    /// Opens an example that came with the program: a new project without a file.
+    pub fn open_example(&mut self, bytes: &[u8]) -> Result<()> {
+        let file = io::project::read(bytes, &self.ev)?;
+        self.open(file, None);
+        Ok(())
+    }
+
     /// Opens an autosave without making it the project's file: saving must ask where to.
     pub fn recover(&mut self, path: &Path) -> Result<()> {
         let file = io::project::load(path, &self.ev)?;

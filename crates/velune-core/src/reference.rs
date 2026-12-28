@@ -1,7 +1,7 @@
 //! The written reference agents read, generated from the types so that it cannot drift from the code.
 use crate::command::Command;
 use crate::doc::{Anchor, Camera, Environment, Light, Material};
-use crate::look;
+use crate::{look, pieces};
 use crate::op::{Blob, Op, Stroke};
 use crate::select::Select;
 use crate::sim::Physics;
@@ -32,7 +32,7 @@ pub fn ops() -> Value {
         );
     }
     let table = |t: &[(&str, fn() -> Value)]| t.iter().map(|(k, v)| (k.to_string(), v())).collect::<serde_json::Map<_, _>>();
-    json!({"ops": out, "defs": s["$defs"], "materials": table(look::MATERIALS), "environments": table(look::ENVIRONMENTS),
+    json!({"ops": out, "defs": s["$defs"], "materials": table(look::MATERIALS), "environments": table(look::ENVIRONMENTS), "pieces": pieces::list(),
            "textures": velune_texture::NAMES})
 }
 
@@ -119,7 +119,7 @@ pub fn topic(name: &str) -> Option<String> {
              Used above: {}{}{}{}{}{}\
              select picks faces or edges: {{side|tag|normal|along|sharper_than|within|material|rim|invert}}, e.g. {{\"side\":\"top\",\"rim\":true}}, \
              {{\"along\":[0,0,1]}} (vertical edges), {{\"tag\":\"extrude1.cap\"}}. {{}} = everything.\n\
-             Material presets: {}\nLight presets: {}\nTextures: {}\n\
+             Material presets: {}\nLight presets: {}\nTextures: {}\nLibrary for add_piece: {}\n\
              More detail when a call is refused or unclear: guide with a command or op name, or a topic ({}).",
             list::<Command>("cmd", true, |_| true),
             list::<Op>("op", true, |n| GENERATORS.contains(&n) && n != "stored"),
@@ -133,6 +133,7 @@ pub fn topic(name: &str) -> Option<String> {
             look::names(look::MATERIALS),
             look::names(look::ENVIRONMENTS),
             velune_texture::NAMES.join(" "),
+            pieces::names(),
             TOPICS.join(", ")
         ),
         "commands" => format!("{}{}", list::<Command>("cmd", false, |_| true), fields::<Anchor>("Anchor")),
@@ -209,6 +210,9 @@ Prefer few apply calls with many commands. Material and light presets work by na
    {"cmd":"add_object","id":"leg_{i}","parent":"top","material":"black_metal","nodes":[
      {"op":"cylinder","radius":0.015,"top_radius":0.025,"height":"=h-0.02"}]},
    {"cmd":"place","id":"leg_{i}","at":"top","to":{"object":"top","at":"bottom"},"offset":["=0.7*(1-2*(i%2))","=0.3*(1-2*floor(i/2))",0]}]}]}
+
+Library: {"cmd":"add_piece","piece":"sofa","position":[0,1,0]} adds a finished piece (list below); the quick way to furnish and fill a scene.
+Use it for what is around, and model yourself what matters most. set_material changes its colours.
 
 Cutting: "nodes":[{"id":"body","op":"box","size":[1,1,1]},{"id":"hole","op":"cylinder","radius":0.2,"height":2},
           {"op":"boolean","mode":"difference","inputs":["body","hole"]}]

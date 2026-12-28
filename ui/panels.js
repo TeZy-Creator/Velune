@@ -1,5 +1,5 @@
 // Side panels: object tree, parameters, materials and the inspector with the recipe.
-import { $, $$, h, S, api, act, toast, refresh, onSync, primary, object, isMesh, select, setPart, gesture, same } from "./state.js";
+import { $, $$, h, S, t, own, api, act, toast, refresh, onSync, primary, object, isMesh, select, setPart, gesture, same } from "./state.js";
 
 const ICONS = {
   mesh: "M2 4.5 7 2l5 2.5v5L7 12 2 9.5ZM2 4.5 7 7l5-2.5M7 7v5", group: "M1.5 3.5h4l1 1.5h6v6h-11Z",
@@ -52,7 +52,7 @@ function scrub(text, get, commands, tip) {
   if (typeof get() !== "number") return l;
   l.classList.add("scrub");
   l.onpointerdown = (e) => {
-    const v0 = get(), x0 = e.clientX, live = gesture(title(text)), panel = l.closest("aside");
+    const v0 = get(), x0 = e.clientX, live = gesture(title(l.textContent)), panel = l.closest("aside");
     const field = l.nextElementSibling?.matches?.("input") ? l.nextElementSibling : null;
     let moved = false;
     l.setPointerCapture(e.pointerId);
@@ -106,7 +106,7 @@ let known = new Map();
 function treeRow(id, depth) {
   const o = S.doc.objects[id], error = S.view.errors?.[id];
   const row = h("div.row.tree", { role: "treeitem", draggable: true, title: error ?? id, style: `padding-left:${10 + depth * 14}px`, "aria-selected": String(S.objects.includes(id)) },
-    icon(o.kind), h("span.name", {}, o.name),
+    icon(o.kind), h("span.name", {}, own(o.name)),
     h("button", { className: o.locked ? "" : "quiet", title: o.locked ? "Locked for agents. Click to unlock" : "Lock: agents may not change it", onclick: (e) => { e.stopPropagation(); act({ cmd: "update_object", id, locked: !o.locked }); } }, o.locked ? "locked" : "lock"),
     h("button", { className: o.visible ? "quiet" : "", onclick: (e) => { e.stopPropagation(); hidden(id, o.visible); } }, o.visible ? "hide" : "show"));
   row.classList.toggle("on", S.objects.includes(id));
@@ -144,7 +144,7 @@ function params() {
   if (busy(list) && !list.contains(document.activeElement)) return;
   const set = (name) => (value) => value === null ? act({ cmd: "delete_param", name }) : act({ cmd: "set_param", name, value });
   const rows = Object.entries(S.doc.params).flatMap(([name, v]) => [
-    scrub(name, () => v, (value) => [{ cmd: "set_param", name, value }], `${name}: use it anywhere as =${name}. Clear the field to delete it`), number(v, set(name), { key: `param.${name}` })]);
+    scrub(own(name), () => v, (value) => [{ cmd: "set_param", name, value }], t`${name}: use it anywhere as =${name}. Clear the field to delete it`), number(v, set(name), { key: `param.${name}` })]);
   fill(list, rows.length ? h("div.fields", {}, rows) : h("div.note", {}, "Named numbers for any field, as =name."));
 }
 function newParam() {
@@ -169,7 +169,7 @@ function materials() {
   const list = $("#materials .list");
   const rows = Object.entries(S.doc.materials).map(([id, m]) => [
     h("div.row", { onclick: () => { openMaterial = openMaterial === id ? null : id; materials(); } },
-      h("span.swatch", { style: `background:${m.texture && m.color2 ? `linear-gradient(135deg, ${m.color} 55%, ${m.color2} 55%)` : m.color}` }), h("span.name", {}, id),
+      h("span.swatch", { style: `background:${m.texture && m.color2 ? `linear-gradient(135deg, ${m.color} 55%, ${m.color2} 55%)` : m.color}` }), h("span.name", {}, own(id)),
       S.objects.length > 0 && h("button.quiet", { title: S.part?.faces ? "Paint the selected faces" : "Use for the selection", onclick: (e) => { e.stopPropagation(); use(id); } }, "use")),
     openMaterial === id && materialForm(id, m)]);
   if (!list.dataset.scrub) fill(list, rows.length ? rows.flat() : h("div.note", {}, "None yet; objects are plain grey."));
@@ -188,7 +188,7 @@ function live(panel, label, input, commands, done) {
 const nice = (s) => title(s);
 function materialForm(id, m) {
   const list = $("#materials .list"), set = (x) => act({ cmd: "set_material", id, set: x });
-  const send = (input, value) => live(list, `Material ${id}`, input, () => ({ cmd: "set_material", id, set: value() }), materials);
+  const send = (input, value) => live(list, t`Material ${id}`, input, () => ({ cmd: "set_material", id, set: value() }), materials);
   const color = (k, fallback) => { const i = h("input", { type: "color", value: m[k] ?? fallback }); return send(i, () => ({ [k]: i.value })); };
   const range = (k, max = 1) => { const i = h("input", { type: "range", min: 0, max, step: max / 100, value: m[k] }); return send(i, () => ({ [k]: +i.value })); };
   const choice = (names, current, first, pick) => h("select", { onchange: (e) => pick(e.target.value) }, h("option", { value: "" }, first), names.map((n) => h("option", { value: n, selected: n === current }, nice(n))));
@@ -211,7 +211,7 @@ function newMaterial(e) {
     while (S.doc.materials[id]) id = `${name}_${i++}`;
     const painted = S.part ? [] : S.objects.filter((o) => isMesh(o));
     openMaterial = id;
-    await act([{ cmd: "set_material", id, set: { preset: name } }, ...painted.map((o) => ({ cmd: "update_object", id: o, material: id }))], `Material ${nice(name)}`);
+    await act([{ cmd: "set_material", id, set: { preset: name } }, ...painted.map((o) => ({ cmd: "update_object", id: o, material: id }))], t`Material ${t(nice(name))}`);
   }]));
 }
 export const presetMenu = { show: () => {} };
@@ -224,15 +224,15 @@ function inspector() {
   const id = primary(), o = object();
   if (!o) return fill(el, environment());
   const set = (k, d) => (v) => act({ cmd: "update_object", id, [k]: v });
-  const t = o.transform;
+  const at = o.transform;
   const line = (label, k, d) => {
-    const row = [h("label", {}, label), vector(t[k], set(k), `t.${k}`)];
+    const row = [h("label", {}, label), vector(at[k], set(k), `t.${k}`)];
     return row;
   };
   const material = o.kind === "mesh" && [h("label", {}, "Material"), h("select", { onchange: (e) => act({ cmd: "update_object", id, material: e.target.value }) },
-    h("option", { value: "" }, "None"), Object.keys(S.doc.materials).map((m) => h("option", { value: m, selected: o.material === m }, m)))];
+    h("option", { value: "" }, "None"), Object.keys(S.doc.materials).map((m) => h("option", { value: m, selected: o.material === m }, own(m))))];
   fill(el,
-    h("section", {}, h("h2", {}, S.objects.length > 1 ? `${S.objects.length} objects, last: ${o.name}` : o.name),
+    h("section", {}, h("h2", {}, S.objects.length > 1 ? t`${S.objects.length} objects, last: ${o.name}` : own(o.name)),
       h("div.fields", {}, o.attach ? attached(id, o.attach) : line("Position", "position"), line("Rotation", "rotation"), line("Scale", "scale"), material, extras(id, o))),
     S.view.errors?.[id] && h("div.problem", {}, S.view.errors[id]),
     ["mesh", "group"].includes(o.kind) && physics(id, o),
@@ -246,7 +246,7 @@ function physics(id, o) {
   const p = { body: "fixed", start: 0, density: 0.6, bounce: 0.2, friction: 0.5, velocity: [0, 0, 0], spin: [0, 0, 0], stiffness: 0.3, viscosity: 0, detail: 1, ...o.physics };
   const ids = S.objects.filter((k) => ["mesh", "group"].includes(object(k).kind)), panel = $("#right");
   const command = (set) => ({ cmd: "physics", ids, set }), set = (x) => act(command(x), "Physics");
-  const range = (label, k, max, tip, min = 0) => { const i = h("input", { type: "range", min, max, step: (max - min) / 100, value: p[k] }); return [h("label", { title: tip }, label), live(panel, `Physics ${k}`, i, () => command({ [k]: +i.value }), refresh)]; };
+  const range = (label, k, max, tip, min = 0) => { const i = h("input", { type: "range", min, max, step: (max - min) / 100, value: p[k] }); return [h("label", { title: tip }, label), live(panel, "Physics", i, () => command({ [k]: +i.value }), refresh)]; };
   const num = (label, k, tip) => [h("label", { title: tip }, label), number(p[k], (v) => typeof v === "number" && set({ [k]: v }), { key: `p.${k}` })];
   const three = (label, k, tip) => [h("label", { title: tip }, label), vector(p[k], (v) => set({ [k]: v }), `p.${k}`)];
   const pick = (label, all, now, use) => [h("label", {}, label), h("select", { onchange: (e) => use(e.target.value) }, all.map(([v, n, tip]) => h("option", { value: v, selected: v === now, title: tip ?? "" }, n)))];
@@ -265,7 +265,7 @@ function physics(id, o) {
 /** An attached part has an offset instead of a position. */
 function attached(id, a) {
   const place = (offset) => act({ cmd: "place", id, at: a.at, to: a.to, offset, axes: a.axes }, "Offset");
-  return [h("label", {}, "Attached"), h("div.pick", {}, h("span.name", { title: `${a.at} stays on ${a.to.at} of ${a.to.object}` }, `${a.at} on ${S.doc.objects[a.to.object]?.name ?? a.to.object} (${a.to.at})`), h("button", { title: "Let go and keep the place", onclick: () => act({ cmd: "update_object", id, detach: true }, "Detach") }, "detach")),
+  return [h("label", {}, "Attached"), h("div.pick", {}, h("span.name", { title: t`${a.at} stays on ${a.to.at} of ${a.to.object}` }, t`${a.at} on ${S.doc.objects[a.to.object]?.name ?? a.to.object} (${a.to.at})`), h("button", { title: "Let go and keep the place", onclick: () => act({ cmd: "update_object", id, detach: true }, "Detach") }, "detach")),
     h("label", {}, "Offset"), vector(a.offset, place, "t.offset")];
 }
 function extras(id, o) {
@@ -290,7 +290,7 @@ function environment() {
   const range = (label, k, max, min = 0) => { const i = h("input", { type: "range", min, max, step: (max - min) / 200, value: e[k] }); return [h("label", {}, label), send(i, () => ({ [k]: +i.value }))]; };
   const sky = e.background === "sky", back = h("input", { type: "checkbox", checked: sky, onchange: (x) => act({ cmd: "set_environment", set: { background: x.target.checked ? "sky" : "#25272a" } }, "Background") });
   return h("section", {}, h("h2", {}, "Light and atmosphere"), h("div.fields", {},
-    h("label", {}, "Preset"), h("select", { onchange: (x) => x.target.value && act({ cmd: "set_environment", set: { preset: x.target.value } }, `Light: ${nice(x.target.value)}`) }, h("option", { value: "" }, "Choose…"), Object.keys(S.ops.environments).map((n) => h("option", { value: n }, nice(n)))),
+    h("label", {}, "Preset"), h("select", { onchange: (x) => x.target.value && act({ cmd: "set_environment", set: { preset: x.target.value } }, t`Light: ${t(nice(x.target.value))}`) }, h("option", { value: "" }, "Choose…"), Object.keys(S.ops.environments).map((n) => h("option", { value: n }, nice(n)))),
     color("Sun", "sun_color"), range("Sun power", "sun_intensity", 10), range("Sun height", "sun_elevation", 90, -5), range("Sun turn", "sun_azimuth", 180, -180), range("Soft shadow", "sun_softness", 1),
     color("Sky", "sky"), color("Horizon", "horizon"), color("Ground", "ground"), range("Sky light", "intensity", 3),
     h("label", {}, "Show sky"), back, !sky && color("Background", "background"),
@@ -322,7 +322,7 @@ function recipe(id, o) {
       const on = S.step === n.id, info = S.ops.ops[n.op];
       const el = h("div.step", { style: `--d:${depth}` },
         h("div.row", { title: loose ? "Not connected to the result" : info?.doc, onclick: () => { S.step = on ? null : n.id; refresh(); } },
-          h("span.name", {}, title(n.op), " ", h("span.id", {}, n.id === `${n.op}1` ? "" : n.id), loose && h("span.id", {}, " unused")),
+          h("span.name", {}, title(n.op), " ", h("span.id", {}, own(n.id === `${n.op}1` ? "" : n.id)), loose && h("span.id", {}, " unused")),
           !info?.generator && h("button.quiet", { title: "Switch this step on or off", onclick: (e) => { e.stopPropagation(); act({ cmd: "update_node", object: id, node: n.id, set: { enabled: n.enabled === false } }); } }, n.enabled === false ? "on" : "off"),
           h("button.quiet", { title: "Remove this step", onclick: (e) => { e.stopPropagation(); act({ cmd: "remove_node", object: id, node: n.id }); } }, "remove")),
         on && info && form(id, o, n, info));
@@ -342,7 +342,7 @@ function shape(p) {
   return { s, type, values: values?.length ? values : null, isSelect };
 }
 function form(id, o, n, info) {
-  const set = (k) => (v) => act({ cmd: "update_node", object: id, node: n.id, set: { [k]: v } }, `${title(n.id)} ${words(k)}`);
+  const set = (k) => (v) => act({ cmd: "update_node", object: id, node: n.id, set: { [k]: v } }, `${title(n.id)} ${t(title(k)).toLowerCase()}`);
   const fields = Object.entries(info.properties).map(([k, p]) => {
     const { s, type, values, isSelect } = shape(p), v = n[k], d = p.default, key = `${n.id}.${k}`, tip = p.description ?? s.description;
     const name = title(k).replace(/^\w+$/, (x) => x);
@@ -365,7 +365,7 @@ function form(id, o, n, info) {
 }
 function text(k, value, set, key) {
   const suggestions = k === "material" ? Object.keys(S.doc.materials) : k === "object" ? Object.keys(S.doc.objects) : null;
-  if (suggestions) return h("select", { "data-key": key, onchange: (e) => set(e.target.value) }, suggestions.map((x) => h("option", { value: x, selected: x === value }, x)));
+  if (suggestions) return h("select", { "data-key": key, onchange: (e) => set(e.target.value) }, suggestions.map((x) => h("option", { value: x, selected: x === value }, own(x))));
   const i = h("input", { type: "text", value, "data-key": key, spellcheck: false });
   i.onkeydown = (e) => e.key === "Enter" && i.blur();
   i.onchange = () => set(i.value.trim() || null);

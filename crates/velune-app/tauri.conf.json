@@ -41,11 +41,6 @@
     },
     "publisher": "Velune",
     "shortDescription": "3D modeling and animation for people and AI agents",
-    "resources": {
-      "../../examples/cafe.velune": "examples/cafe.velune",
-      "../../examples/lighthouse.velune": "examples/lighthouse.velune",
-      "../../examples/walker.velune": "examples/walker.velune"
-    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
