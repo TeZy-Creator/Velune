@@ -6,7 +6,7 @@
 
 ![Una cámara de fotos modelada y dibujada en Velune](docs/camera.jpg)
 
-> **Beta temprana (0.6.1).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
+> **Beta temprana (0.7.1).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
 > fallos, y el formato de los proyectos puede cambiar entre versiones. Solo se ha compilado y probado en Windows. El instalador no está firmado, así
 > que Windows puede mostrar un aviso.
 
@@ -26,9 +26,13 @@ están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
 | ![La cámara desde arriba](docs/camera2.jpg) | ![El café de noche](docs/cafe-night.jpg) |
 | *Cuero, perillas estriadas y números grabados* | *El mismo café con otra luz* |
 
+![Una fogata de noche: llamas, chispas y humo iluminan una carpa, un perro y una persona](docs/campfire.webp)
+
+*El fuego ilumina lo que tiene cerca y el viento se lleva el humo. [Video](docs/campfire.mp4)*
+
 ![Un pueblo con casas, árboles, un auto, personas y animales](docs/village.jpg)
 
-*Hecho solo con piezas de la biblioteca: son 50 y todas se pueden cambiar*
+*Hecho solo con piezas de la biblioteca; todas se pueden cambiar*
 
 ![Miel cayendo sobre unos panqueques, y después frutos](docs/breakfast.webp)
 
@@ -38,20 +42,26 @@ están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
 
 *El agua dobla lo que hay detrás, toma color con la profundidad y lleva lo que es liviano*
 
+![Fuego, explosión, fuegos artificiales, lluvia, nieve, humo, chispas, vapor y confeti](docs/effects.jpg)
+
+*Diez efectos, cada uno un solo objeto*
+
 ![Cuatro momentos de una escena animada: huesos, texto, luz y cámara](docs/walker.jpg)
 
 En una compu de 2015, calcular la geometría de la cámara toma 0.08 s, la de la sala 0.04 s y la de los engranajes 0.8 s.
 
 - **Recetas, no mallas muertas.** Cada objeto es una lista de pasos que siempre se pueden cambiar.
-- **Una biblioteca para empezar.** 50 piezas (muebles, árboles, casas, un auto, personas y animales con articulaciones) y 48 materiales. Haz clic, o
+- **Una biblioteca para empezar.** 61 piezas (muebles, árboles, casas, un auto, personas y animales con articulaciones, efectos) y 48 materiales. Haz clic, o
   arrástralas a su lugar: una taza a la mesa, un cuadro a la pared. Los agentes las añaden con un solo comando, `add_piece`.
 - **Casi todo se anima.** Posición, luces, colores, cámara, desenfoque, textos y parámetros. Personajes con huesos sin pintar pesos,
   9 movimientos listos y una línea de tiempo que graba lo que haces.
 - **Física sin complicarse.** Di qué es cada cosa, sólido, tela o líquido (del agua a la miel), y dale a reproducir. Todo lo visible ya es
   un obstáculo. Cualquier momento se puede quedar como modelo normal: deja caer un mantel y sigue trabajando con él.
+- **Fuego, humo, lluvia.** También vapor, chispas, explosiones, fuegos artificiales, nieve, polvo y confeti. Pon uno como cualquier objeto y cambia su tamaño,
+  cantidad, ritmo y color. No hay nada que simular ni que esperar: arrancan al instante, siguen la línea de tiempo, dejan estela si se mueven, y la lluvia no entra en la casa.
 - **Plastilina.** Jala una forma hacia ti, empújala, arrástrala, alísala o pellízcala. Los puntos aparecen donde trabajas, así que sirve cualquier forma.
 - **Agentes de IA por MCP.** Nueve herramientas para Claude Code, Codex y otros. Tú decides si actúan libres, piden permiso o solo miran.
-- **Pensada para compus modestas.** La calidad de la vista 3D baja sola si hace falta.
+- **Pensada para compus modestas.** La calidad de la vista 3D baja sola si hace falta. En esa misma compu de 2015, un video de 3 segundos en 720p sale en más o menos un segundo.
 - **Formatos abiertos.** Importa glTF, GLB, OBJ y STL. Exporta GLB (también animado), OBJ, STL y video MP4.
 
 ## Empezar
@@ -104,7 +114,7 @@ como una carrera.
 
 Velune le responde mucho antes a un agente porque es pequeña y arranca al instante. Sus cortes son rápidos porque solo tocan las caras
 cercanas a la línea donde se cruzan dos sólidos; si hay caras apoyadas exactamente una sobre otra, el corte lo hace la librería Manifold, que con estas
-bolas tardaba 584 ms. Y Blender hace muchísimo que Velune no hace: UV, simulaciones, composición, trazado de rayos.
+bolas tardaba 584 ms. Y Blender hace muchísimo que Velune no hace: UV, simulaciones completas, composición, trazado de rayos.
 
 [s]: https://github.com/wrong-nebula/sculta#readme
 [v]: https://github.com/wrong-nebula/sculta/blob/main/docs/VERIFICATION_REPORT.md
@@ -114,7 +124,7 @@ bolas tardaba 584 ms. Y Blender hace muchísimo que Velune no hace: UV, simulaci
 
 ## Lo que falta
 
-Sonido en los videos, telas y líquidos que se toquen entre sí, cosas que se rompan, pies que se peguen solos al suelo, edición de UV y STEP. Al importar un GLB se pierden sus texturas y animaciones.
+Sonido en los videos, telas y líquidos que se toquen entre sí, cosas que se rompan, humo que rodee los objetos, pies que se peguen solos al suelo, edición de UV y STEP. Al importar un GLB se pierden sus texturas y animaciones.
 
 Licencia: [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE), la que prefieras. Velune no tiene relación con la Blender Foundation ni con los autores de Sculta.
 

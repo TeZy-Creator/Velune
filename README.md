@@ -6,7 +6,7 @@
 
 ![A film camera, modeled and rendered in Velune](docs/camera.jpg)
 
-> **Early beta (0.6.1).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
+> **Early beta (0.7.1).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
 > the file format between versions. Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 
 ## What it makes
@@ -25,9 +25,13 @@ project is in [`examples`](examples) to open, take apart and change.
 | ![Camera from above](docs/camera2.jpg) | ![Café at night](docs/cafe-night.jpg) |
 | *Leather, knurled dials, engraved numbers* | *The same café with another light preset* |
 
+![A campfire by night: flames, sparks and smoke light a tent, a dog and a person](docs/campfire.webp)
+
+*The fire lights what is around it and the wind takes the smoke. [Video](docs/campfire.mp4)*
+
 ![A village with houses, trees, a car, people and animals](docs/village.jpg)
 
-*Made only of pieces from the library: 50 of them, all editable*
+*Made only of pieces from the library, all editable*
 
 ![Honey runs over pancakes, then berries fall on them](docs/breakfast.webp)
 
@@ -37,21 +41,27 @@ project is in [`examples`](examples) to open, take apart and change.
 
 *Water bends what is behind it, takes its colour with depth, and carries what is light*
 
+![Fire, explosion, fireworks, rain, snow, smoke, sparks, steam and confetti](docs/effects.jpg)
+
+*Ten effects, each a single object*
+
 ![Four moments of an animated scene: bones, text, light and camera](docs/walker.jpg)
 
 On a desktop from 2015, computing the geometry of the camera takes 0.08 s, of the living room 0.04 s and of the gearbox 0.8 s. A full quality
-picture of 800 × 600 takes about 0.03 s once the graphics card is warm.
+picture of 800 × 600 takes about 0.03 s once the graphics card is warm, and a film of 3 seconds in 720p about one second.
 
 ## Why
 
 - **Recipes, not dead meshes.** Every object is a graph of steps (primitives, sweeps, blobs, booleans, bevels, sculpting,
   scatter…) that stay editable. Numbers can be expressions over named parameters.
-- **A library to start with.** 50 pieces (furniture, trees, houses, a car, people and animals with joints) and 48 materials. Click one, or drag it
+- **A library to start with.** 61 pieces (furniture, trees, houses, a car, people and animals with joints, effects) and 48 materials. Click one, or drag it
   to where it belongs: a mug onto a table, a picture onto a wall. Agents add them with one command, `add_piece`.
 - **Everything moves.** Keys or formulas on any value: places, light, colours, lenses, text, parameters. Bones without weight
   painting, ready-made motions, a timeline that records what you do. Export as video (MP4) or animated GLB.
 - **Physics without a degree.** Say what a thing is, solid, cloth or liquid (from water to honey), and press play. Everything visible is an
   obstacle by itself. Keep any moment as an ordinary model: drape a cloth, then go on working with it.
+- **Fire, smoke, rain.** Also steam, sparks, explosions, fireworks, snow, dust and confetti. Place one like any object, and change its size, amount, pace and
+  colour. Nothing to simulate or wait for: they run at once, follow the timeline, leave a trail behind what moves, and rain keeps out of the house.
 - **Clay.** Pull a shape towards you, push it away, drag, smooth, pinch. Points appear where you work, so any shape will do.
 - **Agents use MCP.** Nine tools; all changes go through one atomic `apply`. Agents pick geometry by meaning
   (`"tag": "extrude1.cap"`, `"side": "top"`), measure it, validate it and look at pictures: a draft within milliseconds, or materials,
@@ -66,7 +76,7 @@ They are made for different things. [Blender](https://www.blender.org) is a comp
 [Sculta](https://github.com/wrong-nebula/sculta) is a small headless modeler for agents. Velune sits between them: a window for you, and tools
 for the agent, on one project.
 
-| | Velune 0.6.1 | Blender 5 | Sculta 0.5.1 |
+| | Velune 0.7.1 | Blender 5 | Sculta 0.5.1 |
 |---|---|---|---|
 | Made for | people and agents together | people | agents |
 | Window with a 3D view | yes | yes, far more complete | no |
@@ -75,9 +85,10 @@ for the agent, on one project.
 | Animation, bones, video | yes, basic | yes, professional | not documented |
 | Pictures | real time, with materials and shadows | real time and path tracing (Cycles) | shaded preview |
 | Solids, cloth and liquids | yes, simple and quick | yes, professional | no |
-| UV editing, smoke and fire, compositing | no | yes | UV unwrap only |
+| Fire, smoke, rain, explosions | yes, as particles that follow a formula | yes, simulated | no |
+| UV editing, compositing | no | yes | UV unwrap only |
 | STEP export | no | no | yes |
-| Size on disk | 41 MB | [about 950 MB][s] | 8 MB |
+| Size on disk | 43 MB | [about 950 MB][s] | 8 MB |
 | Licence | MIT or Apache-2.0 | GPL | GPL-3.0 |
 
 ### Velune and Sculta, same computer
@@ -126,7 +137,7 @@ Blender does a great deal that Velune does not do at all.
 ## Build
 
 Needs Rust 1.99+ and, for the viewport, `rustup target add wasm32-unknown-unknown` and
-`cargo install wasm-bindgen-cli --version 0.2.131`. Linux also needs the
+`cargo install wasm-bindgen-cli --version 0.2.131`. With [`nasm`](https://www.nasm.us) on the PATH, video is compressed several times faster. Linux also needs the
 [Tauri system packages](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
@@ -173,11 +184,11 @@ For 5 seconds of movement, on the same i5-6500 from 2015. It is worked out once 
 
 | | |
 |---|--:|
-| 300 boxes falling on a pile | 0.6 s |
-| 40 rings, each made of convex parts | 1.2 s |
+| 300 boxes falling on a pile | 0.4 s |
+| 40 rings, each made of convex parts | 1.0 s |
 | A tablecloth, 1,100 points | 1.0 s |
-| Water in a tub, about 5,000 particles | 1.7 s |
-| Honey, about 5,000 particles | 3.7 s |
+| Water in a tub, about 5,000 particles | 1.1 s |
+| Honey, about 5,000 particles | 2.4 s |
 
 Drag a label to change its number. Click a mark in the history bar to go back to it.
 
@@ -185,7 +196,7 @@ Drag a label to change its number. Click a mark in the history bar to go back to
 
 No sound in videos, no inverse kinematics, no UV editing, no STEP. Cloth and liquids do not touch each other, nothing tears or breaks, and a
 liquid is what its shape holds at the start (no taps). Importing a GLB drops its textures and animations.
-Animated GLB holds movement and bones, not cloth, liquids, changing colours, light or text (video does).
+Smoke and fire do not flow around things. Animated GLB holds movement and bones, not cloth, liquids, effects, changing colours, light or text (video does).
 
 How it works and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

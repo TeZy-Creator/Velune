@@ -201,7 +201,8 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
     let (w, h) = (a.width.clamp(64, 2048), a.height.clamp(64, 2048));
     let fov = a.fov.clamp(5.0, 120.0);
     // The graphics card draws what a draft does not show.
-    let draft = a.quality == "draft" && a.style != "wireframe" && !a.grid;
+    let effects = app.session().doc().objects.values().any(|o| matches!(o.kind, Kind::Effect(_)));
+    let draft = a.quality == "draft" && a.style != "wireframe" && !a.grid && !effects;
     let quality = if a.quality == "draft" { "low" } else { &a.quality };
     let mut bounds: Option<(glam::DVec3, glam::DVec3)> = None;
     let mut errors = serde_json::Map::new();
@@ -213,8 +214,17 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
         };
         let doc = time.map_or(Ok(doc.clone()), |t| velune_core::anim::at(&doc, &ev, t).map(Arc::new))?;
         let pass = ev.pass(&doc)?;
-        let shown = || doc.objects.iter().filter(|(id, o)| matches!(o.kind, Kind::Mesh { .. }) && doc.shown(id)).map(|o| o.0);
-        for id in if a.objects.is_empty() { shown().collect() } else { a.objects.iter().collect::<Vec<_>>() } {
+        // Rain is around the scene; only a picture of nothing else shows its whole box.
+        let shown = |weather: bool| -> Vec<&String> {
+            let counts = |o: &velune_core::doc::Object| match &o.kind {
+                Kind::Mesh { .. } => !weather,
+                Kind::Effect(e) => e.is_weather() == weather,
+                _ => false,
+            };
+            doc.objects.iter().filter(|(id, o)| counts(o) && doc.shown(id)).map(|o| o.0).collect()
+        };
+        let things = if a.objects.is_empty() { Some(shown(false)).filter(|s| !s.is_empty()).unwrap_or_else(|| shown(true)) } else { a.objects.iter().collect() };
+        for id in things {
             match velune_core::inspect::world_bounds(&pass, id) {
                 Ok(Some((lo, hi))) => bounds = Some(bounds.map_or((lo, hi), |(x, y)| (x.min(lo), y.max(hi)))),
                 Ok(None) => {}
@@ -234,7 +244,9 @@ pub fn render(app: &App, args: Value) -> Result<Value> {
         }
         let mut scene = app.session().view(None, *time)?;
         if let Some(keep) = only {
-            scene["objects"].as_array_mut().unwrap().retain(|o| o["id"].as_str().is_some_and(|id| keep.contains(id)));
+            for list in ["objects", "effects"] {
+                scene[list].as_array_mut().unwrap().retain(|o| o["id"].as_str().is_some_and(|id| keep.contains(id)));
+            }
         }
         scene["options"] = json!({"grid": a.grid, "wireframe": a.style == "wireframe", "edges": a.style == "edges", "quality": quality});
         moments.push((Look::Real(scene), cameras));

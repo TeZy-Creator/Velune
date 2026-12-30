@@ -2,8 +2,8 @@
 import { $, h, S, t, lang, post, act, apply, attempt, toast, sync, onSync, object, isMesh, select, family } from "./state.js";
 import * as view from "./view.js";
 
-const KINDS = [["furniture", "Furniture"], ["things", "Things"], ["nature", "Nature"], ["outdoors", "Outdoors"], ["characters", "Characters"]];
-const EXAMPLES = [["cafe", "Café"], ["room", "Living room"], ["breakfast", "Breakfast, with honey"], ["village", "Village from the library"], ["walker", "Walker"], ["lighthouse", "Lighthouse"], ["gears", "Gears"], ["tank", "Water tank"]];
+const KINDS = [["furniture", "Furniture"], ["things", "Things"], ["effects", "Effects"], ["nature", "Nature"], ["outdoors", "Outdoors"], ["characters", "Characters"]];
+const EXAMPLES = [["cafe", "Café"], ["room", "Living room"], ["breakfast", "Breakfast, with honey"], ["campfire", "Campfire by night"], ["village", "Village from the library"], ["walker", "Walker"], ["gears", "Gears"], ["tank", "Water tank"]];
 const title = (s) => s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 const el = $("#library");
 export const nameOf = (p) => (lang === "es" ? p.es : p.name);

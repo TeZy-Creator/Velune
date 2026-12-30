@@ -217,3 +217,34 @@ fn locked_objects_cannot_be_animated_by_agents() {
     s.call(&bot(), "scene", Value::Null).unwrap();
     assert!(err(&mut s, json!([{"cmd": "motion", "ids": ["a"], "motion": "spin"}])).contains("locked"));
 }
+
+#[test]
+fn effects_move_change_and_remember_their_way() {
+    let mut s = Session::default();
+    ok(&mut s, json!([
+        {"cmd": "add_object", "id": "torch", "kind": "group"},
+        {"cmd": "add_object", "id": "fire", "kind": "effect", "parent": "torch", "position": [0, 0, 1]},
+        {"cmd": "add_object", "id": "rain", "kind": "effect", "effect": {"effect": "rain", "size": [4, 4, 3]}},
+        {"cmd": "animate", "target": "torch.position.x", "keys": [[0, 0], [2, 4, "linear"]]},
+        {"cmd": "animate", "target": "fire.size.z", "keys": [[0, 1], [2, 3, "linear"]]},
+        {"cmd": "pose", "t": 1, "commands": [{"cmd": "update_object", "id": "rain", "effect": {"effect": "rain", "amount": 3, "size": [4, 4, 3]}}]}
+    ]));
+    let v = s.view(None, Some(1.0)).unwrap();
+    let (fire, rain) = (&v["effects"][0], &v["effects"][1]);
+    assert_eq!((&fire["id"], &fire["size"], &rain["amount"]), (&json!("fire"), &json!([0.6, 0.6, 2.0]), &json!(3.0)));
+    // An eighth of a second earlier it was a quarter of a metre behind, and before the start it stood still.
+    near(&fire["trail"][1][12], 1.75);
+    near(&fire["trail"][39][12], 0.0);
+    assert!(rain["trail"].is_null() && v["time"] == 1.0);
+    let rest = s.view(None, None).unwrap();
+    assert!(rest["time"].is_null() && rest["effects"][0]["trail"].is_null() && rest["effects"][1]["amount"] == 1.0);
+    // Playback gets the same.
+    let (bytes, _) = velune_core::view::bake(s.evaluator(), s.doc()).unwrap();
+    let head: Value = serde_json::from_slice(&bytes[4..4 + u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize]).unwrap();
+    assert_eq!(head["effects"][0]["looks"][30]["size"], fire["size"]);
+    assert!(head["effects"][0]["path"].is_u64() && head["effects"][1]["path"].is_null());
+    for (effect, says) in [(json!({"size": [1, 0, 1]}), "size"), (json!({"amount": 9}), "amount"), (json!({"color": "red"}), "#rrggbb"), (json!({"effect": "ice"}), "ice")] {
+        let e = err(&mut s, json!([{"cmd": "add_object", "kind": "effect", "effect": effect}]));
+        assert!(e.contains(says), "{e}");
+    }
+}

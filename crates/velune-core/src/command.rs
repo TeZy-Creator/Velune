@@ -1,6 +1,7 @@
 //! Every change to a document is one of these commands, whoever makes it.
 use crate::anim::{self, Ease, Motion};
 use crate::doc::*;
+use crate::effect::Effect;
 use crate::eval::{Evaluator, Pass};
 use crate::{look, pieces};
 use crate::mesh::Mesh;
@@ -25,6 +26,7 @@ pub enum NewKind {
     Group,
     Light,
     Camera,
+    Effect,
 }
 
 fn up() -> [f64; 3] {
@@ -43,7 +45,7 @@ fn one() -> u32 {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    /// Create a mesh, group, light or camera. The id defaults to a slug of the name.
+    /// Create a mesh, group, light, camera or effect (fire, rain…: "kind":"effect","effect":{"effect":"fire"}). The id defaults to a slug of the name.
     AddObject {
         name: Option<String>,
         id: Option<String>,
@@ -61,6 +63,7 @@ pub enum Command {
         material: Option<String>,
         light: Option<Light>,
         camera: Option<Camera>,
+        effect: Option<Effect>,
     },
     /// Add a ready-made piece from the library, in real size, standing on its position and facing -Y: {"cmd":"add_piece","piece":"chair","position":[0,1,0],"rotation":[0,0,180]}. Its parts get ids like chair_seat and stay editable; its materials are shared by all copies.
     AddPiece {
@@ -91,6 +94,7 @@ pub enum Command {
         material: Option<String>,
         light: Option<Light>,
         camera: Option<Camera>,
+        effect: Option<Effect>,
         /// Node whose result is the object's geometry.
         output: Option<String>,
     },
@@ -371,7 +375,7 @@ fn renamed(o: &Object, names: &BTreeMap<String, String>) -> Object {
 /// Applies one command. On error the document may be half changed: callers work on a copy.
 pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
     match cmd {
-        Command::AddObject { name, id, kind, nodes, parent, position, rotation, scale, look_at, material, light, camera } => {
+        Command::AddObject { name, id, kind, nodes, parent, position, rotation, scale, look_at, material, light, camera, effect } => {
             stock(doc, material.as_deref());
             stock_nodes(doc, &nodes);
             check_refs(doc, &parent, &material)?;
@@ -391,6 +395,7 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
                             NewKind::Group => "group",
                             NewKind::Light => "light",
                             NewKind::Camera => "camera",
+                            NewKind::Effect => "effect",
                         }).to_string()
                     });
                     unique_id(&base, |s| doc.objects.contains_key(s))
@@ -412,6 +417,11 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
                 NewKind::Group => Kind::Group,
                 NewKind::Light => Kind::Light(light.unwrap_or_default()),
                 NewKind::Camera => Kind::Camera(camera.unwrap_or_default()),
+                NewKind::Effect => {
+                    let e = effect.unwrap_or_default();
+                    e.check()?;
+                    Kind::Effect(e)
+                }
             };
             let d = Transform::default();
             let transform = Transform {
@@ -433,7 +443,7 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
                 None => unique_id(&piece, |s| doc.objects.contains_key(s)),
             };
             let name = name.or_else(|| Some(about.name.clone()));
-            apply(doc, ev, Command::AddObject { name, id: Some(id.clone()), kind: NewKind::Group, nodes: vec![], parent, position, rotation, scale, look_at: None, material: None, light: None, camera: None })?;
+            apply(doc, ev, Command::AddObject { name, id: Some(id.clone()), kind: NewKind::Group, nodes: vec![], parent, position, rotation, scale, look_at: None, material: None, light: None, camera: None, effect: None })?;
             for (k, m) in part.materials {
                 doc.materials.entry(k).or_insert(m);
             }
@@ -458,7 +468,7 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
             }
         }
         Command::UpdateObject {
-            id, name, parent, position, detach, rotation, scale, look_at, visible, locked, material, light, camera, output,
+            id, name, parent, position, detach, rotation, scale, look_at, visible, locked, material, light, camera, effect, output,
         } => {
             doc.object(&id)?;
             let clear = |s: Option<String>| s.map(|s| Some(s).filter(|s| !s.is_empty()));
@@ -511,6 +521,13 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
                 match &mut o.kind {
                     Kind::Camera(c) => *c = v,
                     _ => bail!("'{id}' is not a camera"),
+                }
+            }
+            if let Some(v) = effect {
+                v.check()?;
+                match &mut o.kind {
+                    Kind::Effect(e) => *e = v,
+                    _ => bail!("'{id}' is not an effect"),
                 }
             }
             if let Some(v) = output {

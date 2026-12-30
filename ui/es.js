@@ -57,7 +57,7 @@ export default {
   "Intensity": "Intensidad", "Soft shadow": "Sombra suave", "Cone angle": "Ángulo del cono", "Field of view": "Campo visual", "Degrees, vertical": "Grados, en vertical", "Blur": "Desenfoque", "0 is sharp, 0.5 subtle, 2 strong": "0 nítido, 0.5 sutil, 2 fuerte",
   "Focus at": "Enfocar a", "Distance in metres that is sharp": "Distancia en metros que se ve nítida", "Leave camera": "Salir de la cámara", "Look through": "Mirar por ella", "auto": "auto",
   "Light and atmosphere": "Luz y ambiente", "Sun power": "Fuerza del sol", "Sun height": "Altura del sol", "Sun turn": "Giro del sol", "Sky": "Cielo", "Horizon": "Horizonte", "Ground": "Suelo", "Sky light": "Luz del cielo", "Show sky": "Mostrar cielo",
-  "Exposure": "Exposición", "Haze": "Neblina", "Corner shade": "Rincones", "Gravity": "Gravedad", "Wind": "Viento", "Moves cloth: metres per second along x, y and z": "Mueve las telas: metros por segundo en x, y y z",
+  "Exposure": "Exposición", "Haze": "Neblina", "Corner shade": "Rincones", "Gravity": "Gravedad", "Wind": "Viento", "Moves cloth, smoke, flames, rain and snow: metres per second along x, y and z": "Mueve telas, humo, llamas, lluvia y nieve: metros por segundo en x, y y z",
   "Recipe": "Receta", "Add a step": "Añadir un paso", "Not connected to the result": "No está conectado al resultado", " unused": " sin usar", "Switch this step on or off": "Activar o desactivar este paso", "on": "activar", "off": "desactivar",
   "Remove this step": "Quitar este paso", "remove": "quitar", "Input": "Entrada", "Steps this one works on, separated by commas": "Pasos con los que trabaja, separados por comas", "everything": "todo", "use selection": "usar selección",
   "Use what is selected in the view": "Usar lo seleccionado en la vista", "tag: name, side: top, rim, sharper_than: 30, faces: [1,2]": "tag: nombre, side: top, rim, sharper_than: 30, faces: [1,2]",
@@ -78,6 +78,10 @@ export default {
   "Write": "Escribir", "Float": "Flotar", "Swing": "Balancear", "Pulse": "Latir", "Pop": "Aparecer", "Drop": "Caer", "Slide": "Deslizar", "Orbit": "Orbitar", "Turn for ever": "Gira sin parar", "Hover up and down": "Sube y baja", "Tilt to both sides": "Se inclina a los dos lados",
   "Grow and shrink": "Crece y se encoge", "Appear by growing": "Aparece creciendo", "Fall and bounce": "Cae y rebota", "Arrive from the side": "Llega desde un lado", "Write a text letter by letter": "Escribe un texto letra por letra", "Circle the scene, looking at it": "Rodea la escena mirándola",
   // library
+  // effects
+  "Effects": "Efectos", "Effect": "Efecto", "effect": "efecto", "Fire": "Fuego", "Smoke": "Humo", "Steam": "Vapor", "Explosion": "Explosión", "Sparks": "Chispas", "Fireworks": "Fuegos artificiales", "Rain": "Lluvia",
+  "Dust": "Polvo", "Confetti": "Confeti", "Pace": "Ritmo", "Width, depth and height in metres": "Ancho, fondo y alto en metros", "Natural colour": "Color natural", "Lasts": "Dura", "Seconds; 0: for ever": "Segundos; 0: siempre",
+  "Second of the timeline at which it begins; 0: it is going already": "Segundo de la línea de tiempo en que empieza; 0: ya está en marcha", "Campfire by night": "Fogata de noche",
   "Furniture": "Muebles", "Things": "Cosas", "Nature": "Naturaleza", "Outdoors": "Exterior", "Characters": "Personajes", "Café": "Café", "Living room": "Sala", "Breakfast, with honey": "Desayuno con miel", "Village from the library": "Pueblo hecho con la biblioteca",
   "Walker": "Caminante", "Lighthouse": "Faro", "Gears": "Engranajes", "Water tank": "Tanque de agua",
   // light presets

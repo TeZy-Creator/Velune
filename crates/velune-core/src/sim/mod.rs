@@ -498,7 +498,7 @@ fn run(ev: &Evaluator, doc: &Document, key: u64) -> Result<Sim> {
     }
 
     let mut world = PhysicsWorld::new();
-    let mut walls = Walls { all: vec![], floor: 0.0 };
+    let mut walls = Walls { all: vec![], floor: 0.0, tick: 0 };
     let mut followers: Vec<Follower> = vec![];
     let mut bodies: Vec<(RigidBodyHandle, Fall)> = vec![];
     let mut solids = HashMap::new();
@@ -559,7 +559,7 @@ fn run(ev: &Evaluator, doc: &Document, key: u64) -> Result<Sim> {
                     let c = surface(s.collider(false, DAffine3::IDENTITY, 0, &mut known)?, &p);
                     world.colliders.insert_with_parent(c, handle, &mut world.bodies);
                     let at = walls.all.len();
-                    walls.all.push(Wall { mesh: s.mesh()?, closed: s.closed, friction: p.friction as f32, body: None, was: Pose::IDENTITY, now: Pose::IDENTITY });
+                    walls.all.push(Wall { mesh: s.mesh()?, closed: s.closed, friction: p.friction as f32, body: None, was: Pose::IDENTITY, now: Pose::IDENTITY, moved: 0 });
                     followers.push(Follower { id: id.clone(), bone, rest, handle, was: Pose::IDENTITY, now: Pose::IDENTITY, walls: at..at + 1, lets_go: None });
                 }
             }
@@ -580,7 +580,7 @@ fn run(ev: &Evaluator, doc: &Document, key: u64) -> Result<Sim> {
             }
             let s = soup(id)?;
             world.colliders.insert_with_parent(surface(s.collider(true, pass.world(id)?, pass.object(id)?.0, &mut known)?, &p), handle, &mut world.bodies);
-            walls.all.push(Wall { mesh: s.mesh()?, closed: s.closed, friction: p.friction as f32, body: Some(handle), was: Pose::IDENTITY, now: Pose::IDENTITY });
+            walls.all.push(Wall { mesh: s.mesh()?, closed: s.closed, friction: p.friction as f32, body: Some(handle), was: Pose::IDENTITY, now: Pose::IDENTITY, moved: 0 });
         }
         solids.insert(root.clone(), (bodies.len(), rest));
         let first = first(&p);
@@ -606,7 +606,7 @@ fn run(ev: &Evaluator, doc: &Document, key: u64) -> Result<Sim> {
     }
     if !sheets.is_empty() || !pools.is_empty() {
         for (s, friction) in same {
-            walls.all.push(Wall { mesh: s.mesh()?, closed: s.closed, friction, body: None, was: Pose::IDENTITY, now: Pose::IDENTITY });
+            walls.all.push(Wall { mesh: s.mesh()?, closed: s.closed, friction, body: None, was: Pose::IDENTITY, now: Pose::IDENTITY, moved: 0 });
         }
     }
 
@@ -797,8 +797,13 @@ fn run(ev: &Evaluator, doc: &Document, key: u64) -> Result<Sim> {
                 v[g.0] = (g.2 - a) / frame;
             }
             let time = (f as f32 + k) * frame;
-            let travel = walls.all.iter().map(Wall::travel).fold(0.0, f32::max);
-            let mut wet = fluid.step(&walls, travel, dt, gravity);
+            walls.tick += 1;
+            for w in &mut walls.all {
+                if w.was != w.now {
+                    w.moved = walls.tick;
+                }
+            }
+            let mut wet = fluid.step(&walls, dt, gravity);
             // Two masses that meet share the push. If all of it went to the body, a light one would swing up without end.
             let mut met: HashMap<RigidBodyHandle, f32> = HashMap::new();
             wet.iter().for_each(|w| *met.entry(w.0).or_default() += fluid.mass[0]);

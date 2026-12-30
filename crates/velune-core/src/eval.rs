@@ -146,13 +146,13 @@ fn corner((min, max): Extent, at: &str) -> Result<DVec3> {
     Ok(p)
 }
 
-/// Fills the cache for a document on all cores, looking only at what differs from `old` when it is the same project.
+/// Fills the cache for a document on `cores` cores, looking only at what differs from `old` when it is the same project.
 /// With `facts` also what agents are told about new meshes. Errors are left for the real evaluation to report.
-pub fn warm(ev: &Evaluator, doc: &Document, old: Option<&Document>, facts: bool) {
+pub fn warm(ev: &Evaluator, doc: &Document, old: Option<&Document>, facts: bool, cores: usize) {
     let same = |id: &str, o: &Arc<Object>| old.is_some_and(|d| d.params == doc.params && d.objects.get(id).is_some_and(|x| Arc::ptr_eq(x, o)));
     let ids: Vec<&String> = doc.objects.iter().filter(|(k, o)| matches!(o.kind, Kind::Mesh { .. }) && !same(k, o)).map(|(k, _)| k).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(ids.len());
+    let threads = cores.min(8).min(ids.len());
     let work = || {
         let Ok(pass) = ev.pass(doc) else { return };
         while let Some(id) = ids.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {

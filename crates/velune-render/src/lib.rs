@@ -1,6 +1,7 @@
 //! Velune's renderer: the same wgpu code draws headless PNG pixels for agents and the browser viewport.
 
 mod clip;
+mod effects;
 mod mesh;
 mod pick;
 mod pipelines;
@@ -23,6 +24,7 @@ use glam::{Mat4, Vec3, Vec4};
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::Headless;
 pub use clip::Clip;
+pub use effects::{Effect, EffectKind};
 pub use mesh::{Edge, Group, MeshData, Vertex};
 pub use pick::{Hit, Mesh, pick};
 pub use scene::*;
@@ -178,6 +180,10 @@ pub struct Renderer {
     /// `None` when it has to be rebuilt.
     overlays: Option<Vec<Overlay>>,
     draws: Option<Draws>,
+    /// Seconds that effects at rest have been going on.
+    clock: f32,
+    roofs: effects::Roofs,
+    particles: Option<wgpu::Buffer>,
     quality: Option<Quality>,
     stats: Stats,
 }
@@ -186,7 +192,8 @@ pub struct Renderer {
 fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
     limits.max_buffer_size = adapter.limits().max_buffer_size;
-    wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }
+    // The usual hint takes graphics memory in blocks of 256 MB.
+    wgpu::DeviceDescriptor { required_limits: limits, memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() }
 }
 
 fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages) -> wgpu::TextureView {
@@ -288,6 +295,12 @@ fn seen<'a>(items: impl Iterator<Item = &'a Item>, order: f32, frustum: &[Vec4; 
     list.into_iter().map(|i| i.1).collect()
 }
 
+/// A number that sorts like `x`.
+fn ordered(x: f32) -> i32 {
+    let bits = x.to_bits() as i32;
+    bits ^ (((bits >> 31) as u32) >> 1) as i32
+}
+
 /// Draws the visible items, skipping buffer changes that change nothing.
 fn run<'a>(pass: &mut wgpu::RenderPass, plain: &wgpu::RenderPipeline, skin: Option<&wgpu::RenderPipeline>, objects: &wgpu::BindGroup, items: impl Iterator<Item = &'a Item>) {
     let mut bound: Option<&wgpu::Buffer> = None;
@@ -369,6 +382,9 @@ impl Renderer {
             highlight: Highlight::default(),
             overlays: None,
             draws: None,
+            clock: 0.0,
+            roofs: Default::default(),
+            particles: None,
             quality: None,
             stats: Stats::default(),
             layouts,
@@ -438,6 +454,7 @@ impl Renderer {
         self.overlays = None;
         self.draws = None;
         self.shadow.drawn = None;
+        self.roofs.clear();
     }
 
     pub fn set_scene(&mut self, scene: Scene) {
@@ -451,8 +468,12 @@ impl Renderer {
         for o in self.scene.objects.iter_mut().filter(|o| o.id == id) {
             o.matrix = matrix;
         }
+        for e in self.scene.effects.iter_mut().filter(|e| e.id == id) {
+            e.matrix = matrix;
+        }
         self.draws = None;
         self.shadow.drawn = None;
+        self.roofs.clear();
     }
 
     /// Marks these objects as selected and no others.
@@ -479,6 +500,11 @@ impl Renderer {
         self.draws = None;
         let bounds = pick::scene_bounds(&self.scene, &self.meshes, None);
         clip.camera(camera?, seconds, bounds)
+    }
+
+    /// Lets the effects of a scene at rest go on.
+    pub fn set_clock(&mut self, seconds: f32) {
+        self.clock = seconds;
     }
 
     pub fn set_highlight(&mut self, highlight: Highlight) {
@@ -514,9 +540,32 @@ impl Renderer {
         self.stats
     }
 
-    /// World bounds of one object, or of the whole scene.
+    /// World bounds of one object, or of the whole scene. Weather is not part of the scene unless there is nothing else.
     pub fn bounds(&self, id: Option<&str>) -> Option<Bounds> {
-        pick::scene_bounds(&self.scene, &self.meshes, id)
+        let of = |weather: bool| {
+            let all = self.scene.effects.iter().filter(|e| if let Some(id) = id { e.id == id } else { weather || !e.is_weather() });
+            all.map(Effect::bounds).fold(pick::scene_bounds(&self.scene, &self.meshes, id), pick::union)
+        };
+        of(false).or_else(|| of(true))
+    }
+
+    /// The particles of this moment, farthest first, and the light they give.
+    fn effects(&mut self, camera: &Camera) -> (Vec<effects::Particle>, Vec<effects::Glow>) {
+        if self.scene.effects.is_empty() {
+            return Default::default();
+        }
+        self.roofs.check(&self.scene.effects);
+        let (scene, meshes, clip) = (&self.scene, &self.meshes, &self.clip);
+        // While something plays, only what stands still keeps the rain off.
+        let casters = OnceLock::new();
+        let casters = || casters.get_or_init(|| pick::roofs(scene, meshes, |i| clip.as_ref().is_some_and(|c| !c.still(i))));
+        let roofs = &mut self.roofs;
+        let mut fall = |n, from, dir, far| roofs.fall(n, from, dir, far, |o, d, m| pick::fall(casters(), o, d, m));
+        let mut around = effects::Around { time: scene.time, clock: self.clock, wind: scene.environment.wind.into(), fall: &mut fall };
+        let (mut list, glows) = effects::particles(&scene.effects, &mut around);
+        let back = camera.back();
+        list.sort_by_cached_key(|p| ordered(Vec3::from(p.pos).dot(back)));
+        (list, glows)
     }
 
     pub fn pick(&self, camera: &Camera, width: u32, height: u32, x: f32, y: f32, px: f32) -> Option<Hit> {
@@ -786,6 +835,23 @@ impl Renderer {
         if self.textures.upload(&self.device, &self.queue) {
             self.scene_bind = None;
         }
+        let (particles, glows) = self.effects(camera);
+        if !particles.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&particles);
+            if self.particles.as_ref().is_none_or(|b| b.size() < bytes.len() as u64) {
+                self.particles = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: (bytes.len() as u64).next_power_of_two(),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            self.queue.write_buffer(self.particles.as_ref().expect("made above"), 0, bytes);
+            self.sets[quality as usize].as_mut().expect("created above").effects(&self.device, &self.layouts, self.format, hdr, q.samples);
+            if let Some(t) = self.targets.as_mut().and_then(|t| t.hdr.as_mut()).filter(|t| t.near.is_none()) {
+                t.near = Some(self.layouts.bind_behind(&self.device, &self.white, &t.z));
+            }
+        }
         let draws = self.draws.as_ref().expect("collected above");
         if draws.bends {
             self.layouts.skin(&self.device);
@@ -795,7 +861,12 @@ impl Renderer {
 
         let env = &self.scene.environment;
         let view_proj = camera.view_proj(size.0, size.1, draws.bounds);
-        let (mut lights, light_count) = self.lights();
+        let (mut lights, mut light_count) = self.lights();
+        for (gpu, glow) in lights[light_count..].iter_mut().zip(&glows) {
+            let [r, g, b] = glow.color;
+            *gpu = GpuLight { pos_kind: glow.pos.extend(1.0).into(), dir_range: [0.0; 4], color_outer: [r, g, b, 0.0], extra: [0.0, -1.0, 0.0, 0.0] };
+            light_count += 1;
+        }
 
         // Shadow slots: the first sun, then the first two spots.
         let mut matrices = [Mat4::IDENTITY; shadow::SLOTS];
@@ -959,7 +1030,7 @@ impl Renderer {
             self.shadow.drawn = Some(matrices);
         }
 
-        if let (true, Some(t)) = (ao || refract, &targets.hdr) {
+        if let (true, Some(t)) = (ao || refract || !particles.is_empty(), &targets.hdr) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.z,
@@ -1023,6 +1094,15 @@ impl Renderer {
                     run(pass, &set.back.plain, set.back.skin.as_ref(), objects, std::iter::once(item));
                     run(pass, &set.front.plain, set.front.skin.as_ref(), objects, std::iter::once(item));
                 }
+                if let (false, Some(pipeline), Some(buffer)) = (particles.is_empty(), &set.effects, &self.particles) {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(1, objects, &[0, 0]);
+                    if let Some(near) = targets.hdr.as_ref().and_then(|t| t.near.as_ref()) {
+                        pass.set_bind_group(3, near, &[]);
+                    }
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..particles.len() as u32);
+                }
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &colour(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
@@ -1069,27 +1149,32 @@ impl Renderer {
         if let Some(t) = &targets.hdr {
             let post = self.post.as_ref().expect("created above");
             let composite = post.effects(&self.device, &mut encoder, t, bloom, dof);
+            // Lines need smooth edges and depth; a picture without them does not.
+            let bare = !self.scene.options.grid && [&draws.ghosts, &draws.edges, &draws.faces, &draws.lines].iter().all(|l| l.is_empty());
+            let smooth = t.msaa.as_ref().filter(|_| !bare);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: t.msaa.as_ref().map_or(view, |m| &m.1),
+                    view: smooth.map_or(view, |m| &m.1),
                     depth_slice: None,
-                    resolve_target: t.msaa.as_ref().map(|_| view),
+                    resolve_target: smooth.map(|_| view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: if t.msaa.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                        store: if smooth.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: (!bare).then(|| wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
                     stencil_ops: None,
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&post.composite[(q.samples > 1) as usize]);
+            pass.set_pipeline(if bare { &post.last } else { &post.composite[(q.samples > 1) as usize] });
             pass.set_bind_group(0, &composite, &[]);
             pass.draw(0..3, 0..1);
-            overlays(&mut pass);
+            if !bare {
+                overlays(&mut pass);
+            }
         }
         self.queue.submit([encoder.finish()]);
     }

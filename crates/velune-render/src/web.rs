@@ -142,6 +142,12 @@ impl Viewport {
         }
     }
 
+    /// Seconds that effects at rest have been going on.
+    #[wasm_bindgen(js_name = setClock)]
+    pub fn set_clock(&mut self, seconds: f32) {
+        self.renderer.set_clock(seconds);
+    }
+
     #[wasm_bindgen(js_name = setMatrix)]
     pub fn set_matrix(&mut self, id: &str, matrix: &[f32]) -> Result<(), JsError> {
         self.renderer.set_matrix(id, matrix.try_into().map_err(|_| err("matrix needs 16 numbers"))?);

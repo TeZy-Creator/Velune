@@ -1,6 +1,7 @@
 //! What the renderer gets: one moment as JSON, or a whole animation baked for playback.
 use crate::anim;
 use crate::doc::{Document, Kind, LightKind, Object, look_rotation};
+use crate::effect::Effect;
 use crate::eval::{Evaluator, Pass};
 use crate::inspect;
 use crate::mesh::Mesh;
@@ -66,10 +67,41 @@ fn environment(doc: &Document) -> Result<Value> {
     Ok(v)
 }
 
+fn effect(id: &str, e: &Effect, matrix: [f32; 16]) -> Result<Value> {
+    let mut v = serde_json::to_value(e)?;
+    (v["id"], v["matrix"], v["size"]) = (json!(id), json!(matrix), json!(e.size()));
+    Ok(v)
+}
+
+/// Seconds between the places an effect remembers, and how many: smoke hangs where its source has been. The renderer knows both, too.
+const TRAIL: (f64, usize) = (0.125, 40);
+
+/// Tells the effects in the picture of a moment `t` where they came from. `doc` is the document with its tracks.
+pub fn trails(ev: &Evaluator, doc: &Document, t: f64, scene: &mut Value) -> Result<()> {
+    let effects = scene["effects"].as_array_mut().into_iter().flatten();
+    let trails = |id: &str| matches!(&doc.objects[id].kind, Kind::Effect(e) if !e.is_weather());
+    let moving = if doc.timeline.duration > 0.0 { anim::moving(doc, &Default::default()) } else { Default::default() };
+    let mut effects: Vec<(String, &mut Value)> = effects.map(|e| (e["id"].as_str().unwrap_or("").to_string(), e)).filter(|(id, _)| moving.contains(id) && trails(id)).collect();
+    if effects.is_empty() {
+        return Ok(());
+    }
+    let mut player = anim::Player::new(doc, ev)?;
+    let mut places = vec![vec![]; effects.len()];
+    for k in 0..TRAIL.1 {
+        player.go(ev, (t - k as f64 * TRAIL.0).max(0.0))?;
+        let pass = ev.pass(&player.doc)?;
+        for ((id, _), p) in effects.iter().zip(&mut places) {
+            p.push(cols(pass.world(id)?));
+        }
+    }
+    effects.iter_mut().zip(places).for_each(|((_, e), p)| e["trail"] = json!(p));
+    Ok(())
+}
+
 /// One moment. `ghost` marks objects by id, mesh key and place.
 pub fn scene(pass: &Pass, ghost: &dyn Fn(&str, &str, DAffine3) -> bool) -> Result<(Value, Shapes)> {
     let doc = pass.doc;
-    let (mut objects, mut lights, mut cameras, mut joints) = (vec![], vec![], vec![], vec![]);
+    let (mut objects, mut lights, mut cameras, mut effects, mut joints) = (vec![], vec![], vec![], vec![], vec![]);
     let (mut errors, mut shapes) = (Map::new(), Shapes::new());
     lights.extend(sun(doc)?);
     for (id, o) in &doc.objects {
@@ -99,10 +131,11 @@ pub fn scene(pass: &Pass, ghost: &dyn Fn(&str, &str, DAffine3) -> bool) -> Resul
             Kind::Light(l) => lights.push(json!({"id": id, "kind": l.light, "matrix": matrix, "color": l.color, "intensity": l.intensity,
                                                  "angle": l.angle, "softness": l.softness})),
             Kind::Camera(c) => cameras.push(json!({"id": id, "matrix": matrix, "camera": c})),
+            Kind::Effect(e) => effects.push(effect(id, e, matrix)?),
             Kind::Group => {}
         }
     }
-    let v = json!({"objects": objects, "lights": lights, "cameras": cameras, "joints": joints, "materials": doc.materials,
+    let v = json!({"objects": objects, "effects": effects, "lights": lights, "cameras": cameras, "joints": joints, "materials": doc.materials,
                    "environment": environment(doc)?, "errors": errors});
     Ok((v, shapes))
 }
@@ -175,6 +208,7 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
                     part.props = json!({"color": l.color, "intensity": on, "angle": l.angle, "softness": l.softness});
                 }
                 Kind::Camera(c) => part.props = serde_json::to_value(c)?,
+                Kind::Effect(e) => part.props = effect(id, e, part.matrix)?,
                 Kind::Group => {}
             }
             parts.push(part);
@@ -235,7 +269,7 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
     fn series<T: PartialEq + serde::Serialize>(all: Vec<T>) -> Value {
         if all.iter().all(|x| *x == all[0]) { Value::Null } else { json!(all) }
     }
-    let (mut objects, mut lights, mut cameras) = (vec![], vec![], vec![]);
+    let (mut objects, mut lights, mut cameras, mut effects) = (vec![], vec![], vec![], vec![]);
     let first = &frames[0];
     let suns = series(frames.iter().map(|f| f.sun.clone()).collect());
     let mut moved_lights = vec![];
@@ -260,6 +294,7 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
                     lights.push(v);
                 }
                 Kind::Camera(_) => cameras.push(json!({"id": id, "matrix": part.matrix, "camera": part.props, "path": null, "props": null})),
+                Kind::Effect(_) if part.shown => effects.push(json!({"look": part.props, "path": null, "looks": null, "shown": null})),
                 _ => {}
             }
             continue;
@@ -288,12 +323,22 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
                 lights.push(v);
             }
             Kind::Camera(_) => cameras.push(json!({"id": id, "matrix": part.matrix, "camera": part.props, "path": channel(&|f| f.parts[i].matrix), "props": props()})),
+            Kind::Effect(_) if frames.iter().any(|f| f.parts[i].shown) => {
+                // The place has a channel of its own.
+                let still = |f: &Frame| {
+                    let mut v = f.parts[i].props.clone();
+                    v["matrix"] = json!(part.matrix);
+                    v
+                };
+                let shown = series(frames.iter().map(|f| f.parts[i].shown as u8).collect());
+                effects.push(json!({"look": part.props, "path": channel(&|f| f.parts[i].matrix), "looks": series(frames.iter().map(still).collect()), "shown": shown}));
+            }
             _ => {}
         }
     }
     let materials: BTreeMap<&str, Value> = lit.iter().map(|m| (*m, frames.iter().map(|f| f.materials[*m].clone()).collect())).collect();
     let head = json!({"fps": line.fps, "frames": count, "duration": line.duration, "loop": line.looped, "objects": objects, "lights": lights, "suns": suns,
-        "moved_lights": moved_lights, "cameras": cameras, "materials": doc.materials, "material_series": materials,
+        "moved_lights": moved_lights, "cameras": cameras, "effects": effects, "materials": doc.materials, "material_series": materials,
         "environment": first.environment, "environment_series": series(frames.iter().map(|f| f.environment.clone()).collect()),
         "meshes": shapes.keys().collect::<Vec<_>>()});
     let mut text = serde_json::to_vec(&head)?;

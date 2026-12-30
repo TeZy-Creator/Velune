@@ -5,11 +5,20 @@
 mod noise;
 mod patterns;
 
+use std::sync::OnceLock;
+
 pub const SIZE: usize = 512;
 pub const NAMES: &[&str] = &[
     "wood", "planks", "brick", "tiles", "concrete", "stone", "marble", "grain", "brushed", "fabric", "leather", "grass", "sand",
     "rust", "checker", "stripes", "water", "snow", "bark", "roof",
 ];
+
+/// The same as `generate`, made once and kept. Whoever asks while it is being made waits for it.
+pub fn shared(name: &str) -> Option<&'static [u8]> {
+    static MADE: [OnceLock<Vec<u8>>; NAMES.len()] = [const { OnceLock::new() }; NAMES.len()];
+    let i = NAMES.iter().position(|n| *n == name)?;
+    Some(MADE[i].get_or_init(|| generate(name).expect("a name from the list")))
+}
 
 /// `SIZE * SIZE * 4` bytes of linear data, rows from the top; `None` for an unknown name.
 pub fn generate(name: &str) -> Option<Vec<u8>> {

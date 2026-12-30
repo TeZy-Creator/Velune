@@ -104,6 +104,7 @@ pub enum Kind {
     Group,
     Light(Light),
     Camera(Camera),
+    Effect(crate::effect::Effect),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -362,7 +363,7 @@ pub struct Environment {
     pub ao: f64,
     /// Physics: how fast things fall, m/s². The moon has 1.6.
     pub gravity: f64,
-    /// Physics: moves cloth, m/s along the world axes. 3 is a breeze, 12 a storm.
+    /// Moves cloth, smoke, flames, rain and snow, m/s along the world axes. 3 is a breeze, 12 a storm.
     pub wind: [f64; 3],
 }
 

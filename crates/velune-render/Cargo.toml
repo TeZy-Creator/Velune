@@ -26,4 +26,5 @@ web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Performance", "Wi
 console_error_panic_hook = "0.1"
 
 [dev-dependencies]
+velune-core = { path = "../velune-core" }
 image = { version = "0.25", default-features = false, features = ["png"] }

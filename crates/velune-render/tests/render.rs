@@ -322,11 +322,38 @@ fn highlight_faces_edges_and_points() {
     assert!(close(p, [0xff, 0xb0, 0x70], 30), "{p:?}");
 }
 
+/// What the core writes, the renderer reads: corners in two bytes or four, and liquids without what nobody asks for.
+#[test]
+fn meshes_of_the_core_arrive_whole() {
+    use velune_core::session::{Actor, Session};
+    for (segments, narrow) in [(17, true), (400, false)] {
+        let mut s = Session::default();
+        s.call(&Actor::Human, "apply", json!({"commands": [{"cmd": "add_object", "id": "a", "nodes": [{"op": "sphere", "radius": 1, "segments": segments, "rings": segments / 2}]}]})).unwrap();
+        let v = s.view(None, None).unwrap();
+        let mut shape = s.mesh(v["objects"][0]["mesh"].as_str().unwrap()).unwrap();
+        let dry = MeshData::from_bytes(&shape.bytes()).unwrap();
+        assert_eq!(dry.vertices.len() <= 65536, narrow);
+        assert!(dry.indices.len() == dry.faces.len() * 3 && dry.source.len() == dry.vertices.len() && !dry.edges.is_empty());
+        assert_eq!(MeshData::from_bytes(&dry.to_bytes()).unwrap(), dry);
+        shape.wet = true;
+        let wet = MeshData::from_bytes(&shape.bytes()).unwrap();
+        assert_eq!((wet.indices.len(), wet.faces.len(), wet.source.len(), wet.edges.len()), (dry.indices.len(), 0, 0, 0));
+        let far = wet.vertices.iter().map(|v| (Vec3::from(v.pos).length() - 1.0).abs()).fold(0.0, f32::max);
+        assert!(far < 1e-3, "{far}");
+        // A liquid can still be clicked.
+        let Some(mut h) = gpu() else { return };
+        h.set_mesh("w", &wet);
+        let c = Camera { eye: [0.0, -5.0, 0.0], ..Default::default() };
+        h.render(&scene(json!({"objects": [{"id": "w", "mesh": "w"}]})), &c, SIZE, SIZE).unwrap();
+        assert_eq!(h.pick(&c, SIZE, SIZE, 100.0, 100.0, 5.0).unwrap().object, "w");
+    }
+}
+
 #[test]
 fn bytes_round_trip_and_reject_garbage() {
     let m = cube();
     let bytes = m.to_bytes();
-    let indices = 20 + 24 * 16;
+    let indices = 24 + 24 * 16;
     let groups = indices + 36 * 4 + 12 * 4;
     assert_eq!(bytes.len(), groups + 12 + 24 * 4 + 12 * 8);
     assert_eq!(MeshData::from_bytes(&bytes).unwrap(), m);
@@ -347,7 +374,7 @@ fn bytes_round_trip_and_reject_garbage() {
     assert!(patched(8, 35).is_err(), "index count");
     assert!(patched(indices, 24).is_err(), "index range");
     assert!(patched(groups + 4, 99).is_err(), "group range");
-    assert!(patched(20, f32::NAN.to_bits()).is_err(), "NaN");
+    assert!(patched(24, f32::NAN.to_bits()).is_err(), "NaN");
 
     assert!(serde_json::from_value::<Scene>(json!({"materials": {"m": {"color": "red"}}})).is_err());
 }
@@ -904,5 +931,51 @@ fn water_shows_what_is_behind_it() {
         if quality != "low" {
             assert!(at(&thick, 85, 100)[0] + 8 < at(&thin, 85, 100)[0], "{quality}: more water, less red: {:?} {:?} {:?}", at(&dry, 85, 100), at(&thin, 85, 100), at(&thick, 85, 100));
         }
+    }
+}
+
+#[test]
+fn effects_light_hide_and_follow_the_time() {
+    let Some(mut h) = gpu() else { return };
+    h.set_mesh("c", &cube());
+    let camera = Camera { eye: [0.0, -9.0, 1.5], target: [0.0, 0.0, 1.5], ..Default::default() };
+    let sum = |p: &[u8]| p.as_chunks::<4>().0.iter().map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
+    for quality in ["low", "medium", "high"] {
+        let mut picture = |effect: Value, time: Value| {
+            let floor = json!({"id": "floor", "mesh": "c", "matrix": matrix([0.0, 0.0, -0.1], [4.0, 4.0, 0.1])});
+            let effects = if effect.is_null() { json!([]) } else { json!([effect]) };
+            let s = scene(json!({"objects": [floor], "effects": effects, "time": time, "options": {"grid": false, "quality": quality}, "environment": {"intensity": 0.6, "background": "#808080"}}));
+            h.render(&s, &camera, SIZE, SIZE).unwrap()
+        };
+        let empty = picture(Value::Null, Value::Null);
+        let fire = json!({"effect": "fire", "size": [1.0, 1.0, 2.0], "start": 1.0});
+        let burning = picture(fire.clone(), json!(3.0));
+        assert!(sum(&burning) > sum(&empty) + 100_000, "{quality}: {} {}", sum(&burning), sum(&empty));
+        assert_eq!(burning, picture(fire.clone(), json!(3.0)), "{quality}: the same moment, the same picture");
+        assert_ne!(burning, picture(fire.clone(), json!(3.1)));
+        assert_eq!(empty, picture(fire, json!(0.5)), "{quality}: not yet");
+        // Smoke hides what is behind it.
+        let smoke = picture(json!({"effect": "smoke", "size": [1.5, 1.5, 3.0], "color": "#000000"}), Value::Null);
+        assert!(sum(&smoke) + 100_000 < sum(&empty), "{quality}: {} {}", sum(&smoke), sum(&empty));
+    }
+}
+
+#[test]
+fn a_lamp_right_in_front_of_a_surface_leaves_no_hole() {
+    let Some(mut h) = gpu() else { return };
+    h.set_mesh("c", &cube());
+    // Behind each of these lamps is the middle of a pixel, where light and view fall together. Rounding decides which ones go wrong.
+    let camera = Camera { eye: [1.3, -9.0, 0.7], target: [0.0, 0.0, 0.1], ..Default::default() };
+    for i in 0..16 {
+        let lamps: Vec<Value> = (0..15).map(|k| {
+            let (x, y) = ((i * 37 + k * 61) % 160 + 20, (i * 53 + k * 29) % 160 + 20);
+            let (from, dir) = camera.ray(SIZE, SIZE, x as f32 + 0.5, y as f32 + 0.5, None);
+            json!({"kind": "point", "matrix": matrix((from + dir * (5.0 + k as f32 * 0.17)).to_array(), [1.0; 3]), "intensity": 0.4})
+        }).collect();
+        let s = scene(json!({"objects": [{"id": "wall", "mesh": "c", "matrix": matrix([0.0, 1.0, 0.0], [6.0, 1.0, 6.0])}], "options": {"grid": false},
+            "lights": lamps, "environment": {"bloom": 0.5}}));
+        let p = h.render(&s, &camera, SIZE, SIZE).unwrap();
+        let dark = p.as_chunks::<4>().0.iter().map(|p| p[1]).min().unwrap();
+        assert!(dark > 60, "picture {i}: {dark}");
     }
 }

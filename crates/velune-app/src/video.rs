@@ -1,4 +1,5 @@
-//! Writes the animation to an MP4 file (H.264). The GPU draws the next picture while other cores compress the last ones.
+//! Writes the animation to an MP4 file (H.264). Every core compresses a stretch of its own that begins with a whole picture; the GPU draws
+//! the pictures for all of them in turn, which works because any moment can be drawn at any time.
 use crate::app::App;
 use crate::tools::framed;
 use anyhow::{Context, Result, bail};
@@ -10,8 +11,9 @@ use openh264::encoder::{BitRate, ColorPrimaries, Encoder, EncoderConfig, FrameRa
 use openh264::formats::{RgbaSliceU8, YUVBuffer};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{Receiver, sync_channel};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,32 +82,54 @@ pub fn export(app: &App, params: Value) -> Result<Value> {
         }
     };
 
-    let (send, receive) = sync_channel::<Vec<u8>>(3);
-    let encoder = std::thread::spawn(move || encode(receive, w, h, fps));
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get() as u32).clamp(1, 16);
+    let stretch = count.div_ceil(cores).clamp(fps.div_ceil(2), fps * 2);
+    let cores = cores.min(count.div_ceil(stretch));
+    let (sends, workers): (Vec<_>, Vec<_>) = (0..cores).map(|n| {
+        let (send, receive) = sync_channel(2);
+        (send, std::thread::spawn(move || compress(receive, w, h, fps, stretch, n)))
+    }).unzip();
     let started = std::time::Instant::now();
-    let mut told = 0;
-    for f in 0..count {
-        let seen = r.renderer.seek(f as f32 / fps as f32, camera.as_deref());
-        let pixels = r.pixels(&seen.unwrap_or(still.clone()), w, h)?;
-        if send.send(pixels).is_err() {
+    let (mut told, mut done) = (0, 0);
+    // One picture for each core in turn, until every stretch of this round is full.
+    let round = stretch * cores;
+    let order = (0..count.div_ceil(round) * round).map(|i| (i % cores, i / round * round + i % cores * stretch + i % round / cores)).filter(|x| x.1 < count);
+    let mut drawn = VecDeque::new();
+    for next in order.map(Some).chain([None; 3]) {
+        let seen = next.map(|(_, f)| r.renderer.seek(f as f32 / fps as f32, camera.as_deref()).unwrap_or(still.clone()));
+        drawn.extend(next);
+        let Some(pixels) = r.film(seen.as_ref(), w, h)? else { continue };
+        let (core, f) = drawn.pop_front().context("a picture nobody asked for")?;
+        if sends[core as usize].send((f, pixels)).is_err() {
             break; // the encoder says why below
         }
-        let done = (f + 1) * 10 / count;
-        if done > told && started.elapsed().as_secs() >= 2 {
-            app.log("video", format!("{}0 %", done), true);
+        done += 1;
+        let now = done * 10 / count;
+        if now > told && started.elapsed().as_secs() >= 2 {
+            app.log("video", format!("{now}0 %"), true);
         }
-        told = done;
+        told = now;
     }
-    drop(send);
+    drop(sends);
     drop(guard);
-    let bytes = encoder.join().map_err(|_| anyhow::anyhow!("the video encoder failed"))??;
+    let mut parts = vec![];
+    for w in workers {
+        parts.push(w.join().map_err(|_| anyhow::anyhow!("the video encoder failed"))??);
+    }
+    let bytes = pack(parts, w, h, fps)?;
     velune_core::io::write(&a.path, &bytes, false)?;
     Ok(json!({"status": "exported", "path": a.path, "bytes": bytes.len(), "frames": count, "fps": fps, "size": [w, h],
               "camera": camera, "seconds_needed": started.elapsed().as_secs_f32().round()}))
 }
 
-fn encode(pictures: std::sync::mpsc::Receiver<Vec<u8>>, w: u32, h: u32, fps: u32) -> Result<Vec<u8>> {
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(4) as u16;
+/// What one core made: number, bytes and whether it is a whole picture; and what a player has to know before.
+struct Part {
+    samples: Vec<(u32, Vec<u8>, bool)>,
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+}
+
+fn compress(pictures: Receiver<(u32, Vec<u8>)>, w: u32, h: u32, fps: u32, stretch: u32, core: u32) -> Result<Part> {
     // The conversion below uses the BT.601 matrix; players that are not told so shift the colours.
     let colours = VuiConfig::bt601().color_primaries(ColorPrimaries::Bt709).transfer_characteristics(TransferCharacteristics::Bt709);
     let config = EncoderConfig::new()
@@ -114,10 +138,46 @@ fn encode(pictures: std::sync::mpsc::Receiver<Vec<u8>>, w: u32, h: u32, fps: u32
         .rate_control_mode(RateControlMode::Quality)
         .usage_type(UsageType::ScreenContentRealTime)
         .skip_frames(false)
-        .intra_frame_period(IntraFramePeriod::from_num_frames(fps * 2))
-        .num_threads(threads)
+        .intra_frame_period(IntraFramePeriod::from_num_frames(stretch))
+        .num_threads(1)
         .vui(colours);
     let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config)?;
+    let mut yuv = YUVBuffer::new(w as usize, h as usize);
+    // Whole pictures are numbered, and neighbours must differ: every other core begins at two.
+    for _ in 0..core % 2 * 2 {
+        encoder.encode(&yuv)?;
+        encoder.force_intra_frame();
+    }
+    let mut part = Part { samples: vec![], sps: vec![], pps: vec![] };
+    for (f, picture) in pictures {
+        yuv.read_rgba8(RgbaSliceU8::new(&picture, (w as usize, h as usize)));
+        if f % stretch == 0 {
+            encoder.force_intra_frame();
+        }
+        let stream = encoder.encode(&yuv)?;
+        let key = matches!(stream.frame_type(), FrameType::IDR | FrameType::I);
+        let mut sample = vec![];
+        for l in 0..stream.num_layers() {
+            let layer = stream.layer(l).context("the encoder lost a layer")?;
+            for nal in (0..layer.nal_count()).filter_map(|i| layer.nal_unit(i)) {
+                // MP4 wants lengths where the stream has start codes (0 0 1 or 0 0 0 1).
+                let nal = &nal[nal.iter().position(|b| *b == 1).context("the encoder gave no start code")? + 1..];
+                match nal[0] & 31 {
+                    7 => part.sps = nal.to_vec(),
+                    8 => part.pps = nal.to_vec(),
+                    _ => {
+                        sample.extend((nal.len() as u32).to_be_bytes());
+                        sample.extend(nal);
+                    }
+                }
+            }
+        }
+        part.samples.push((f, sample, key));
+    }
+    Ok(part)
+}
+
+fn pack(parts: Vec<Part>, w: u32, h: u32, fps: u32) -> Result<Vec<u8>> {
     let brand = |b: &[u8; 4]| mp4::FourCC::from(*b);
     let config = Mp4Config {
         major_brand: brand(b"isom"),
@@ -126,33 +186,14 @@ fn encode(pictures: std::sync::mpsc::Receiver<Vec<u8>>, w: u32, h: u32, fps: u32
         timescale: 1000,
     };
     let mut out = Mp4Writer::write_start(std::io::Cursor::new(vec![]), &config)?;
-    let mut yuv = YUVBuffer::new(w as usize, h as usize);
-    for (n, picture) in pictures.iter().enumerate() {
-        yuv.read_rgba8(RgbaSliceU8::new(&picture, (w as usize, h as usize)));
-        let stream = encoder.encode(&yuv)?;
-        let key = matches!(stream.frame_type(), FrameType::IDR | FrameType::I);
-        let (mut sample, mut sps, mut pps) = (vec![], vec![], vec![]);
-        for l in 0..stream.num_layers() {
-            let layer = stream.layer(l).context("the encoder lost a layer")?;
-            for nal in (0..layer.nal_count()).filter_map(|i| layer.nal_unit(i)) {
-                // MP4 wants lengths where the stream has start codes (0 0 1 or 0 0 0 1).
-                let nal = &nal[nal.iter().position(|b| *b == 1).context("the encoder gave no start code")? + 1..];
-                match nal[0] & 31 {
-                    7 => sps = nal.to_vec(),
-                    8 => pps = nal.to_vec(),
-                    _ => {
-                        sample.extend((nal.len() as u32).to_be_bytes());
-                        sample.extend(nal);
-                    }
-                }
-            }
-        }
-        if n == 0 {
-            let media = MediaConfig::AvcConfig(AvcConfig { width: w as u16, height: h as u16, seq_param_set: sps, pic_param_set: pps });
-            out.add_track(&TrackConfig { track_type: TrackType::Video, timescale: fps * 1000, language: "und".into(), media_conf: media })?;
-        }
-        let start_time = n as u64 * 1000;
-        out.write_sample(1, &Mp4Sample { start_time, duration: 1000, rendering_offset: 0, is_sync: key, bytes: sample.into() })?;
+    let media = MediaConfig::AvcConfig(AvcConfig { width: w as u16, height: h as u16, seq_param_set: parts[0].sps.clone(), pic_param_set: parts[0].pps.clone() });
+    out.add_track(&TrackConfig { track_type: TrackType::Video, timescale: fps * 1000, language: "und".into(), media_conf: media })?;
+    // One description serves the whole file.
+    anyhow::ensure!(parts.iter().all(|p| p.sps == parts[0].sps && p.pps == parts[0].pps), "the parts of the video do not fit together");
+    let mut samples: Vec<_> = parts.into_iter().flat_map(|p| p.samples).collect();
+    samples.sort_by_key(|s| s.0);
+    for (n, bytes, is_sync) in samples {
+        out.write_sample(1, &Mp4Sample { start_time: n as u64 * 1000, duration: 1000, rendering_offset: 0, is_sync, bytes: bytes.into() })?;
     }
     out.write_end()?;
     Ok(out.into_writer().into_inner())

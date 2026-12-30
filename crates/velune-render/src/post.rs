@@ -39,6 +39,8 @@ pub(crate) struct Hdr {
     pub ao: wgpu::TextureView,
     bloom: Vec<wgpu::TextureView>,
     dof: wgpu::TextureView,
+    /// Bindings for effects: how far away things are behind them.
+    pub near: Option<wgpu::BindGroup>,
     /// The scene as liquids see it behind them, with its bindings; made when the first one is drawn.
     pub behind: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
@@ -58,6 +60,7 @@ impl Targets {
             ao: texture(device, level(1), AO, 1, sampled),
             bloom: (1..=BLOOM_LEVELS as u32).map(|i| texture(device, level(i), HDR, 1, sampled)).collect(),
             dof: texture(device, level(1), HDR, 1, sampled),
+            near: None,
             behind: None,
         });
         Targets { size, samples, effects, depth: texture(device, size, DEPTH, samples, attach), hdr }
@@ -78,6 +81,8 @@ pub(crate) struct Post {
     dof: wgpu::RenderPipeline,
     /// Single sampled and 4x.
     pub composite: [wgpu::RenderPipeline; 2],
+    /// Straight to the picture, when no lines go over it.
+    pub last: wgpu::RenderPipeline,
 }
 
 impl Post {
@@ -167,6 +172,7 @@ impl Post {
             up: pipeline("fs_up", HDR, Some(add), false, 1),
             dof: pipeline("fs_dof", HDR, None, false, 1),
             composite: [1, 4].map(|n| pipeline("fs_composite", format, None, true, n)),
+            last: pipeline("fs_composite", format, None, false, 1),
             layout,
         }
     }

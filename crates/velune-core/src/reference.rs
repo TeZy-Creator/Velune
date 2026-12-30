@@ -1,6 +1,7 @@
 //! The written reference agents read, generated from the types so that it cannot drift from the code.
 use crate::command::Command;
 use crate::doc::{Anchor, Camera, Environment, Light, Material};
+use crate::effect::Effect;
 use crate::{look, pieces};
 use crate::op::{Blob, Op, Stroke};
 use crate::select::Select;
@@ -109,14 +110,14 @@ fn brief<T: JsonSchema>(name: &str) -> String {
     line(name, &s, "", true, &s["$defs"])
 }
 
-pub const TOPICS: &[&str] = &["start", "commands", "generators", "modifiers", "select", "looks", "animation", "physics"];
+pub const TOPICS: &[&str] = &["start", "commands", "generators", "modifiers", "select", "looks", "animation", "physics", "effects"];
 
 /// A topic, or the full entry of any command or op by name.
 pub fn topic(name: &str) -> Option<String> {
     Some(match name {
         "start" => format!(
             "{START}\nAll commands (? = optional, xyz = [x,y,z]):\n{}\nOps that start a recipe:\n{}\nOps that change the step before:\n{}\n\
-             Used above: {}{}{}{}{}{}\
+             Used above: {}{}{}{}{}{}{}\
              select picks faces or edges: {{side|tag|normal|along|sharper_than|within|material|rim|invert}}, e.g. {{\"side\":\"top\",\"rim\":true}}, \
              {{\"along\":[0,0,1]}} (vertical edges), {{\"tag\":\"extrude1.cap\"}}. {{}} = everything.\n\
              Material presets: {}\nLight presets: {}\nTextures: {}\nLibrary for add_piece: {}\n\
@@ -127,6 +128,7 @@ pub fn topic(name: &str) -> Option<String> {
             brief::<Anchor>("to"),
             brief::<Light>("light"),
             brief::<Camera>("camera"),
+            brief::<Effect>("effect"),
             brief::<Stroke>("stroke"),
             brief::<Physics>("physics.set"),
             list::<Blob>("shape", true, |_| true).replace("\n", "\n  ").trim_end().replacen("", "blob.shapes, \"shape\" is one of\n  ", 1) + "\n",
@@ -145,6 +147,7 @@ pub fn topic(name: &str) -> Option<String> {
         "modifiers" => format!("{}{}", list::<Op>("op", false, |n| !GENERATORS.contains(&n)), fields::<Stroke>("Stroke")),
         "animation" => format!("{ANIMATION}{}", list::<Command>("cmd", false, |n| ["animate", "motion", "pose", "set_timeline", "rig"].contains(&n))),
         "physics" => format!("{PHYSICS}{}{}", list::<Command>("cmd", false, |n| ["physics", "freeze"].contains(&n)), fields::<Physics>("Physics (the \"set\" of the command)")),
+        "effects" => format!("{EFFECTS}{}", fields::<Effect>("Effect")),
         "select" => format!("{}{SELECT}", fields::<Select>("Select")),
         "looks" => format!(
             "{LOOKS}Material presets: {}\nLight presets: {}\n{}{}{}{}",
@@ -224,6 +227,7 @@ if apply says something changed, call scene and adapt. For attractive results re
 Moving: {"cmd":"motion","ids":["fan"],"motion":"spin"} (spin float swing pulse pop drop slide type orbit), or keys on any value:
 {"cmd":"animate","target":"lid.rotation.x","keys":[[0,0],[1,-70],[2,-70],[2.6,0,"bounce"]]}. Before a character, a machine or a film read guide topic animation.
 Physics: {"cmd":"physics","ids":["ball"],"set":{"body":"solid"}} (solid cloth liquid), then render with "times". Guide topic physics.
+Effects: {"cmd":"add_piece","piece":"campfire"}, or fire smoke steam explosion sparks fireworks rain snow dust confetti; also as kind "effect". Guide topic effects.
 Clay: {"op":"sculpt","strokes":[{"brush":"grab","center":[0,0,1],"radius":0.4,"offset":[0,0,0.2],"detail":0.06}]} pulls any shape, however coarse.
 "##;
 
@@ -243,6 +247,20 @@ Then render with "times":[0,0.5,1,2,4]. inspect and measure take "time", too. Th
 - Keys move obstacles: tilt a jug (parent the liquid to nothing), swing a bat, turn a mixer.
 - freeze keeps a moment as ordinary objects: drape a cloth, freeze it, delete nothing else. The way to natural folds and piles in still pictures.
 - A run is worked out once, in a second or a few; liquids take longest. detail 0.5 for a quick look. Cloth and liquids do not touch each other.
+
+"##;
+
+const EFFECTS: &str = r##"Effects
+{"cmd":"add_object","id":"fire","kind":"effect","position":[0,0,0.1],"effect":{"effect":"fire","size":[0.5,0.5,0.9]}}, or by name from the library:
+{"cmd":"add_piece","piece":"campfire"}. The position is where it starts (fire, smoke, steam, sparks) or where it lands (rain, snow, confetti).
+- They cost no computing and no baking. Without a timeline they simply go on; with one they follow its time: render with "times".
+- Fire, explosions and fireworks give light by themselves. They look best at dusk or night: set_environment preset night or sunset.
+- place puts them on things: {"cmd":"place","id":"steam","to":{"object":"cup","at":"top"}}. Parent them to what moves: a torch, an exhaust pipe; smoke stays behind.
+- Weather is a box: make it as large as what the camera sees, not more. Its bottom is the ground. It lands on roofs and keeps out of rooms.
+- set_environment wind blows on all of it: [2,0,0] is a breeze.
+- An explosion happens once at `start`. For a still picture without a timeline it is shown at its best moment.
+- Switch off slowly: animate fire.amount from 1 to 0. Grow: animate fire.size. visible hides at once.
+- In .mp4 they are there, in .glb not.
 
 "##;
 

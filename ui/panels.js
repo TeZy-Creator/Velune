@@ -4,6 +4,7 @@ import { $, $$, h, S, t, own, api, act, toast, refresh, onSync, primary, object,
 const ICONS = {
   mesh: "M2 4.5 7 2l5 2.5v5L7 12 2 9.5ZM2 4.5 7 7l5-2.5M7 7v5", group: "M1.5 3.5h4l1 1.5h6v6h-11Z",
   light: "M7 2v1.5M7 10.5V12M2 7h1.5M10.5 7H12M3.5 3.5l1 1M9.500 9.500l1 1M3.500 10.500l1-1M9.500 4.500l1-1M9 7A2 2 0 1 1 5 7 2 2 0 0 1 9 7Z", camera: "M1.500 4.500h7v6h-7ZM8.500 7l4-2v5l-4-2",
+  effect: "M7 1.500C7.500 4 10.500 5 10.500 8.500A3.500 3.500 0 0 1 3.500 8.500C3.500 7 4.500 6 5 5 5.500 6 6 6 6.500 6 7 5 6.500 3 7 1.500Z",
 };
 const icon = (k) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 14 14"); s.innerHTML = `<path d="${ICONS[k]}"/>`; return s; };
 const words = (s) => s.replace(/_/g, " ");
@@ -268,6 +269,7 @@ function attached(id, a) {
   return [h("label", {}, "Attached"), h("div.pick", {}, h("span.name", { title: t`${a.at} stays on ${a.to.at} of ${a.to.object}` }, t`${a.at} on ${S.doc.objects[a.to.object]?.name ?? a.to.object} (${a.to.at})`), h("button", { title: "Let go and keep the place", onclick: () => act({ cmd: "update_object", id, detach: true }, "Detach") }, "detach")),
     h("label", {}, "Offset"), vector(a.offset, place, "t.offset")];
 }
+const EFFECTS = ["fire", "smoke", "steam", "explosion", "sparks", "fireworks", "rain", "snow", "dust", "confetti"];
 function extras(id, o) {
   if (o.kind === "light") {
     const l = Object.fromEntries(["light", "color", "intensity", "angle", "softness"].map((k) => [k, o[k]])), set = (x) => act({ cmd: "update_object", id, light: { ...l, ...x } });
@@ -276,6 +278,20 @@ function extras(id, o) {
       h("label", {}, "Intensity"), number(l.intensity, (v) => typeof v === "number" && set({ intensity: v }), { key: "intensity" }),
       l.light !== "point" && [h("label", {}, "Soft shadow"), number(l.softness, (v) => typeof v === "number" && set({ softness: v }), { key: "softness" })],
       l.light === "spot" && [h("label", {}, "Cone angle"), number(l.angle, (v) => typeof v === "number" && set({ angle: v }), { key: "angle" })]];
+  }
+  if (o.kind === "effect") {
+    const panel = $("#right"), e = Object.fromEntries(["effect", "size", "amount", "speed", "color", "start", "duration"].map((k) => [k, o[k]]));
+    const command = (x) => ({ cmd: "update_object", id, effect: { ...e, ...x } }), set = (x) => act(command(x), "Effect");
+    const range = (label, k, min, max) => { const i = h("input", { type: "range", min, max, step: 0.01, value: e[k] }); return [h("label", {}, label), live(panel, "Effect", i, () => command({ [k]: +i.value }), refresh)]; };
+    const num = (label, k, tip) => [h("label", { title: tip }, label), number(e[k], (v) => set({ [k]: v ?? 0 }), { key: `e.${k}` })];
+    // The renderer knows the natural size and colours.
+    const size = e.size ?? S.view.effects?.find((x) => x.id === id)?.size ?? [1, 1, 1], color = h("input", { type: "color", value: e.color ?? "#ffffff" });
+    return [h("label", {}, "Type"), h("select", { onchange: (x) => set({ effect: x.target.value, size: null, color: null }) }, EFFECTS.map((k) => h("option", { value: k, selected: e.effect === k }, title(k)))),
+      h("label", { title: "Width, depth and height in metres" }, "Size"), vector(size, (size) => set({ size }), "e.size"),
+      range("Amount", "amount", 0, 5), range("Pace", "speed", 0.1, 3),
+      h("label", {}, "Colour"), live(panel, "Effect", color, () => command({ color: color.value }), refresh),
+      num("Starts at", "start", "Second of the timeline at which it begins; 0: it is going already"), e.effect !== "explosion" && num("Lasts", "duration", "Seconds; 0: for ever"),
+      e.color && h("div.wide.actions", {}, h("button", { onclick: () => set({ color: null }) }, "Natural colour"))];
   }
   if (o.kind === "camera") {
     const set = (x) => act({ cmd: "update_object", id, camera: { fov: o.fov, aperture: o.aperture, focus: o.focus ?? null, ...x } }), num = (label, k, hint) => [h("label", { title: hint }, label), number(o[k], (v) => set({ [k]: v ?? (k === "focus" ? null : 0) }), { key: k, placeholder: "auto" })];
@@ -295,7 +311,7 @@ function environment() {
     color("Sky", "sky"), color("Horizon", "horizon"), color("Ground", "ground"), range("Sky light", "intensity", 3),
     h("label", {}, "Show sky"), back, !sky && color("Background", "background"),
     range("Exposure", "exposure", 3), range("Haze", "fog", 0.05), range("Glow", "bloom", 1), range("Corner shade", "ao", 1),
-    range("Gravity", "gravity", 20), h("label", { title: "Moves cloth: metres per second along x, y and z" }, "Wind"), vector(e.wind, (wind) => act({ cmd: "set_environment", set: { wind } }, "Wind"), "env.wind")));
+    range("Gravity", "gravity", 20), h("label", { title: "Moves cloth, smoke, flames, rain and snow: metres per second along x, y and z" }, "Wind"), vector(e.wind, (wind) => act({ cmd: "set_environment", set: { wind } }, "Wind"), "env.wind")));
 }
 
 /** Steps in the order they happen; side branches are indented under the step that uses them. */

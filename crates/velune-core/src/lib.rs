@@ -2,6 +2,7 @@
 pub mod anim;
 pub mod command;
 pub mod doc;
+pub mod effect;
 pub mod eval;
 pub mod expr;
 pub mod geom;

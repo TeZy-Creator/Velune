@@ -144,10 +144,10 @@ export async function catchUp(rev) {
   if (!(S.rev >= rev)) await sync();
 }
 
-const PLACE = ["cmd", "id", "position", "rotation", "scale", "look_at", "light", "camera", "visible"];
+const PLACE = ["cmd", "id", "position", "rotation", "scale", "look_at", "light", "camera", "effect", "visible"];
 /** Whether a command only changes values that can be keyed. */
 const keyable = (c) => ["transform_objects", "set_environment"].includes(c.cmd) || (c.cmd === "set_param" && c.name in S.doc.params)
-  || (c.cmd === "update_object" && Object.keys(c).every((k) => PLACE.includes(k)))
+  || (c.cmd === "update_object" && Object.keys(c).every((k) => PLACE.includes(k)) && Object.entries(c.effect ?? {}).every(([k, v]) => same(v ?? null, S.doc.objects[c.id][k] ?? null) || (v !== null && ["amount", "size", "color"].includes(k))))
   || (c.cmd === "update_node" && !("inputs" in c.set || "strokes" in c.set || "enabled" in c.set || Object.values(c.set).includes(null)))
   || (c.cmd === "set_material" && S.doc.materials[c.id] && !["preset", "image", "texture"].some((k) => k in c.set));
 

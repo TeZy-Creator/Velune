@@ -256,6 +256,12 @@ fn textured(local: vec3f, normal: vec3f, dx: vec3f, dy: vec3f) -> Mapped {
     return Mapped(mix(o.color.rgb, o.color2.rgb, sum.r), normalize(n + bend / total * o.tex.w), sum.a - 0.502);
 }
 
+// How much more a surface reflects towards its edge (Schlick). Rounding can make a cosine larger than one, where `pow` gives no number,
+// and bloom would spread that.
+fn grazing(cosine: f32) -> f32 {
+    return pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
+}
+
 fn ggx(ndl: f32, ndv: f32, ndh: f32, a2: f32) -> f32 {
     let denom = ndh * ndh * (a2 - 1.0) + 1.0;
     let vis = 0.5 / (ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2));
@@ -309,7 +315,7 @@ fn shade(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: b
     let ndv = max(dot(n, v), 1e-4);
     let a2 = rough * rough * rough * rough;
     let coat = o.color2.w;
-    let coat_f = coat * (0.04 + 0.96 * pow(1.0 - ndv, 5.0));
+    let coat_f = coat * (0.04 + 0.96 * grazing(ndv));
 
     var diffuse = vec3f(0.0);
     var specular = vec3f(0.0);
@@ -340,7 +346,7 @@ fn shade(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: b
         }
         let h = normalize(l + v);
         let ndh = max(dot(n, h), 0.0);
-        let f = f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+        let f = f0 + (1.0 - f0) * grazing(dot(v, h));
         diffuse += (1.0 - f) * diffuse_color / PI * radiance * ndl * (1.0 - coat_f);
         specular += ggx(ndl, ndv, ndh, a2) * f * radiance * ndl * (1.0 - coat_f);
         if coat > 0.0 { specular += ggx(ndl, ndv, ndh, 0.00005) * coat_f * radiance * ndl; }
@@ -375,7 +381,7 @@ fn surface(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing:
     if alpha < 1.0 {
         // Glass reflects more at grazing angles and keeps its highlights.
         if (flags & WIRE) == 0u {
-            let edge = alpha + (1.0 - alpha) * pow(1.0 - ndv, 5.0);
+            let edge = alpha + (1.0 - alpha) * grazing(ndv);
             alpha = max(edge, min(dot(specular, vec3f(0.33)), 1.0));
             color = (diffuse + o.emissive.rgb) * alpha + specular;
         } else {
@@ -433,7 +439,7 @@ fn water(clip: vec4f, world: vec3f, s: Lit) -> vec4f {
     // Beer-Lambert. The skin tints a little by itself, or a film of honey would vanish. Dividing by the root of the size keeps a cup nearly clear, a pool coloured and a drop of honey amber.
     let through = pow(max(s.albedo, vec3f(0.002)), vec3f(0.15 + 2.5 * deep / sqrt(size)));
     let back = textureSampleLevel(behind_map, linear_sampler, uv, 0.0).rgb;
-    let fresnel = 0.02 + 0.98 * pow(1.0 - min(s.ndv, 1.0), 5.0);
+    let fresnel = 0.02 + 0.98 * grazing(s.ndv);
     // What scatters back keeps deep water from turning black.
     let inside = (back * through + s.diffuse * s.albedo * (1.0 - through)) * (1.0 - fresnel);
     // Sun glints are capped: a whole pool of them would drown in bloom.
@@ -567,6 +573,211 @@ struct Sky {
     let n = normalize((o.normal * vec4f(in.normal * o.scale.xyz, 0.0)).xyz);
     let rim = 1.0 - abs(dot(n, v));
     return vec4f(encode(o.color.rgb), o.color.a * (0.6 + rim));
+}
+
+// ---- effects: every particle is a quad ----
+
+const PUFF = 0u;
+const FLAME = 1u;
+const STREAK = 2u;
+const DOT = 3u;
+const FLAKE = 4u;
+
+struct Speck {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) world: vec3f,
+    @location(2) @interpolate(flat, either) color: vec4f,
+    @location(3) @interpolate(flat, either) more: vec4f,   // seed, age, light it gives, how much it hides
+    @location(4) @interpolate(flat, either) lit: vec4f,    // light from the sky and lamps, w: radius
+    @location(5) @interpolate(flat, either) shape: vec4f,  // kind, middle of the particle along the view, length over width of a streak, 1 for a tongue
+}
+
+@vertex fn vs_effect(@builtin(vertex_index) i: u32, @location(0) at: vec4f, @location(1) axis: vec4f, @location(2) color: vec4f, @location(3) more: vec4f) -> Speck {
+    var corners = array<vec2f, 6>(
+        vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+    let uv = corners[i];
+    let kind = u32(axis.w);
+    let right = normalize(g.right.xyz);
+    let up = normalize(g.up.xyz);
+    var out: Speck;
+    // What is thinner than a pixel is drawn as wide as one and fainter.
+    let row = vec3f(g.view_proj[0].y, g.view_proj[1].y, g.view_proj[2].y);
+    let middle = g.view_proj * vec4f(at.xyz, 1.0);
+    let pixel = 2.0 * max(middle.w, 1e-4) / (length(row) * g.viewport.y);
+    let size = max(at.w, select(0.55, 0.75, kind == DOT || kind == FLAKE) * pixel);
+    out.color = color;
+    out.color.a *= min(at.w / size, 1.0) * select(1.0, at.w / size, kind == FLAKE);
+    var u = right * size;
+    var v = up * size;
+    out.shape = vec4f(axis.w, 0.0, 1.0, 0.0);
+    if kind == STREAK {
+        var eye = g.back.xyz;
+        if g.eye.w == 0.0 { eye = normalize(g.eye.xyz - at.xyz); }
+        let long = axis.xyz * 0.5;
+        var side = cross(long, eye);
+        side = select(right, normalize(side), dot(side, side) > 1e-16);
+        u = side * size;
+        let half = length(long) + size;
+        v = select(up, normalize(long), dot(long, long) > 1e-14) * half;
+        out.shape.z = half / size;
+    } else if kind == FLAME && dot(axis.xyz, axis.xyz) > 0.0 {
+        // Turns with the tongue, but never lies flat when it is seen from above.
+        let flat_axis = vec2f(dot(axis.xyz, right), dot(axis.xyz, up));
+        let long = length(flat_axis);
+        let dir = select(vec2f(0.0, 1.0), flat_axis / long, long > 1e-4);
+        u = (right * dir.y - up * dir.x) * size;
+        v = (right * dir.x + up * dir.y) * size * max(long, 1.0);
+        out.shape.w = 1.0;
+    } else if kind == FLAKE {
+        let n = axis.xyz;
+        u = normalize(cross(n, vec3f(sin(more.x * 40.0), cos(more.x * 40.0), 0.3))) * size;
+        v = cross(n, u) * 0.6;
+    }
+    let world = at.xyz + u * uv.x + v * uv.y;
+    out.world = world;
+    out.uv = uv;
+    out.more = more;
+    out.clip = g.view_proj * vec4f(world, 1.0);
+    out.shape.y = dot(g.eye.xyz - at.xyz, g.back.xyz);
+    if g.eye.w == 0.0 && out.shape.y < size * 0.3 { out.clip = vec4f(0.0, 0.0, -1.0, 1.0); }
+    // The sky from above, the ground from below, and lamps, all at the middle.
+    var light = mix(g.ground.rgb, mix(g.sky.rgb, g.horizon.rgb, 0.4), 0.72) * g.ground.w * 0.9;
+    for (var k = 0u; k < u32(g.misc.x); k++) {
+        if g.lights[k].pos_kind.w == 0.0 { continue; }
+        let to = g.lights[k].pos_kind.xyz - at.xyz;
+        let d2 = dot(to, to);
+        var part = g.lights[k].color_outer.rgb / max(d2, size * size * 6.0 + 0.1);
+        if g.lights[k].pos_kind.w == 2.0 {
+            part *= smoothstep(g.lights[k].color_outer.w, g.lights[k].extra.x, dot(-to / sqrt(max(d2, 1e-6)), g.lights[k].dir_range.xyz));
+        }
+        light += part * 0.2;
+    }
+    out.lit = vec4f(light, size);
+    return out;
+}
+
+fn hash2(p: vec2f) -> f32 {
+    let q = fract(vec3f(p.xyx) * 0.1031);
+    let r = q + dot(q, q.yzx + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+fn cloud(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let k = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash2(i), hash2(i + vec2f(1.0, 0.0)), k.x), mix(hash2(i + vec2f(0.0, 1.0)), hash2(i + vec2f(1.0, 1.0)), k.x), k.y);
+}
+
+fn sunlight(in: Speck, n: vec3f, wrap: f32) -> vec3f {
+    for (var k = 0u; k < u32(g.misc.x); k++) {
+        if g.lights[k].pos_kind.w != 0.0 { continue; }
+        let l = g.lights[k].dir_range.xyz;
+        let slot = i32(g.lights[k].extra.y);
+        var sun = g.lights[k].color_outer.rgb * clamp((dot(n, l) + wrap) / (1.0 + wrap), 0.0, 1.0) / PI;
+        if slot >= 0 {
+            let p = g.shadow[slot] * vec4f(in.world, 1.0);
+            let q = p.xyz / p.w;
+            let at = q.xy * vec2f(0.5, -0.5) + 0.5;
+            if all(at > vec2f(0.0)) && all(at < vec2f(1.0)) && q.z < 1.0 {
+                let rect = g.shadow_rect[slot];
+                sun *= tap(rect, at, 1.0 / (rect.w * f32(textureDimensions(shadow_map).y)), q.z - 0.002);
+            }
+        }
+        return sun;
+    }
+    return vec3f(0.0);
+}
+
+// Colour already multiplied by how much is there; alpha: how much it hides.
+fn speck(in: Speck) -> vec4f {
+    // Browsers allow derivatives only before anything branches.
+    let face_on = cross(dpdx(in.world), dpdy(in.world));
+    let kind = u32(in.shape.x);
+    let uv = in.uv;
+    let seed = in.more.x;
+    let age = in.more.y;
+    if kind == STREAK {
+        // A capsule that thins out towards its end.
+        let x = in.uv.x;
+        let y = max(abs(uv.y) * in.shape.z - (in.shape.z - 1.0), 0.0);
+        let there = clamp(1.4 * (1.0 - sqrt(x * x + y * y)), 0.0, 1.0) * in.color.a;
+        let light = in.color.rgb * (in.lit.rgb * in.more.w + in.more.z);
+        return vec4f(light * there, there * in.more.w);
+    }
+    if kind == FLAKE {
+        let n = normalize(face_on + vec3f(1e-9));
+        let light = in.lit.rgb + max(sunlight(in, n, 0.0), sunlight(in, -n, 0.0));
+        return vec4f(in.color.rgb * light * in.color.a, in.color.a);
+    }
+    var r2 = dot(uv, uv);
+    // Tongues are narrow at the top.
+    if in.shape.w != 0.0 { r2 = pow(uv.x * (1.25 + 0.55 * uv.y), 2.0) + uv.y * uv.y; }
+    if r2 >= 1.0 { return vec4f(0.0); }
+    if kind == DOT {
+        if in.more.z > 0.0 {
+            let there = pow(1.0 - r2, 3.0) * in.color.a;
+            return vec4f(in.color.rgb * there * in.more.z, 0.0);
+        }
+        let there = clamp((1.0 - r2) * 1.6, 0.0, 1.0) * in.color.a;
+        return vec4f(in.color.rgb * (in.lit.rgb + sunlight(in, normalize(g.back.xyz + vec3f(0.0, 0.0, 0.6)), 0.7)) * there, there);
+    }
+    let spin = seed * 6.283;
+    let turned = vec2f(uv.x * cos(spin) - uv.y * sin(spin), uv.x * sin(spin) + uv.y * cos(spin));
+    if kind == FLAME {
+        // Tongues: noise that runs upwards and eats the flame from the edge as it ages.
+        // A ball of fire is made of rolling clouds instead.
+        let p = select(turned * 1.9, vec2f(uv.x * 1.9, uv.y * 1.15 - age * 3.4), in.shape.w != 0.0) + seed * 57.0;
+        let n = cloud(p * 1.3) * 0.62 + cloud(p * 2.9 + 7.0) * 0.38;
+        if in.shape.w == 0.0 {
+            let there = smoothstep(0.02, 0.5, (1.0 - r2) * (0.3 + 1.3 * n) - 0.1) * in.color.a;
+            let heat = clamp((n - 0.42) * 2.6 + (1.0 - r2) * 0.35 - age * 0.9 + 0.35, 0.0, 1.0);
+            let glow = mix(in.color.rgb * vec3f(0.35, 0.22, 0.2), vec3f(in.color.r, in.color.g * 1.7, in.color.b * 3.0), heat) * (0.25 + 2.2 * heat * heat);
+            return vec4f(glow * there * in.more.z, there * in.more.w);
+        }
+        let body = 1.0 - r2;
+        let there = smoothstep(0.0, 0.42, body * (0.55 + 0.75 * n) - 0.2 - 0.38 * age + 0.12) * in.color.a;
+        let heat = clamp(body * 1.05 + n * 0.45 - age * 0.95 - 0.12, 0.0, 1.0);
+        // From the colour of the flame at its cool edge to nearly white inside.
+        let hot = mix(in.color.rgb, vec3f(1.0), 0.12) * vec3f(1.0, 1.35, 0.9);
+        let glow = mix(in.color.rgb * 0.7, hot, heat) * (0.3 + 1.5 * heat * heat) * in.more.z;
+        return vec4f(glow * there, there * in.more.w * (1.0 - 0.35 * heat));
+    }
+    let p = turned * 1.7 + seed * 91.0 + vec2f(age * 1.2, 0.0);
+    let n = cloud(p) * 0.55 + cloud(p * 2.3 + 3.0) * 0.3 + cloud(p * 5.1 + 9.0) * 0.15;
+    let there = smoothstep(0.05, 0.75, (1.0 - r2) * (0.35 + 1.25 * n) - 0.12) * in.color.a;
+    let bump = vec2f(uv.x, uv.y) + (n - 0.5) * 1.1;
+    let face = normalize(normalize(g.right.xyz) * bump.x + normalize(g.up.xyz) * bump.y + g.back.xyz * sqrt(max(1.0 - r2, 0.05)));
+    let light = in.lit.rgb * (0.82 + 0.3 * face.z) + sunlight(in, face, 0.6);
+    let ember = vec3f(1.0, 0.24, 0.03) * in.more.z * smoothstep(0.35, 0.7, n) * 3.0;
+    return vec4f((in.color.rgb * light + ember) * there, there);
+}
+
+fn hazy(c: vec4f, world: vec3f) -> vec4f {
+    if g.misc.w <= 0.0 { return c; }
+    return vec4f(mix(c.rgb, g.horizon.rgb * c.a, 1.0 - exp(-g.misc.w * distance(g.eye.xyz, world))), c.a);
+}
+
+@fragment fn fs_effect(in: Speck) -> @location(0) vec4f {
+    var c = hazy(speck(in), in.world);
+    let kind = u32(in.shape.x);
+    if kind == PUFF || kind == FLAME {
+        // Clouds do not end where a wall cuts through them, nor in front of the eye.
+        let room = behind_depth(in.clip.xy / g.viewport.xy) - in.shape.y;
+        c *= clamp(room / in.lit.w * 0.9 + 0.55, 0.0, 1.0) * clamp(in.shape.y / in.lit.w - 0.3, 0.0, 1.0);
+    }
+    return c;
+}
+
+@fragment fn fs_effect_low(in: Speck) -> @location(0) vec4f {
+    let c = hazy(speck(in), in.world);
+    // Light that only adds has to hide a little here, or it could not be brighter than white.
+    let there = clamp(max(c.a, max(c.r, max(c.g, c.b)) * g.misc.z), 0.0, 1.0);
+    if there <= 0.0 { return vec4f(0.0); }
+    let x = c.rgb / there * g.misc.z * 0.9;
+    let curve = clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+    return vec4f(encode(curve) * there, there);
 }
 
 struct Line {

@@ -195,8 +195,13 @@ fn view<'a>(parts: &'a [Arc<Part>], camera: &Camera, w: usize, h: usize, bounds:
             let mut add = |at: [Corner; 3]| {
                 let [a, b, c] = at;
                 let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                // Most triangles of a large scene lie between the middles of the pixels.
+                let missed = |k: usize, end: usize| {
+                    let (lo, hi) = (a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k]));
+                    (lo - 0.5).ceil().max(0.0) > (hi - 0.5).floor().min(end as f32 - 1.0)
+                };
                 // Rows count downwards, so the front of a face runs the other way round.
-                if area != 0.0 && !(t.closed && area > 0.0) {
+                if area != 0.0 && !(t.closed && area > 0.0) && !missed(1, h) && !missed(0, w) {
                     out.push(Flat { at, of: t, part: n as u32 });
                 }
             };

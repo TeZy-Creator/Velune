@@ -95,6 +95,13 @@ Measure before and after: `cargo run --release -p velune-core --example perf`.
 - **Only what changed.** The UI names the revision it knows and gets the objects that differ. Documents share untouched objects, so comparing two ends at the pointer. Recipes without references are found
   again by the address of their object. Volume, closedness and problems are kept per mesh. Baking looks at still objects once.
 - **All cores, for large work only.** `mesh::each` goes parallel from 8192 faces; below that, waking threads takes longer than the work.
+- **Film.** Every core compresses its own stretch of the video, and the pictures are drawn in the order in which the cores need them (`video.rs`).
+  `Headless::film` lets the graphics card draw two pictures ahead. The encoder needs `nasm` at build time for its fast parts.
+- **Opening the window.** While Windows makes the window, the shapes and textures of the project are worked out (`App::prepare`). The page wakes the
+  graphics card first (`early.js`), then loads scripts, project and meshes side by side. Scripts live below an address made from their content
+  (`/v/…`), so the window keeps them compiled.
+- **Contact.** `validate` looks at objects on all cores and, for each pair, only at the faces near the other one.
+- **Measuring.** `--profile quick` builds something close to a release in a fraction of the time.
 - **Fewer and shorter answers.** `apply` can return the picture too. Long lists give agents short lines, because reading is what they wait for.
 
 ## Animation
@@ -119,13 +126,20 @@ first. So pictures, measuring, baking and export need not know about physics, an
 - *Solids* are Rapier's work. Balls stay balls, convex things become hulls, others are split into convex parts once per shape. Groups fall in one piece.
 - *Cloth and liquids* are our own particles (`sim/particles.rs`, position based). Rapier 0.36 has cloth, too, but took 7 to 65 s for 3 s of a
   tablecloth and stretched it to more than twice its length; ours takes one second for five and stays within a few per cent.
-- Particles find walls by the side they came from, so open sheets and thin glass hold water. A particle remembers what is near and asks again only after
-  it has moved. Steps are as long as the fastest neighbours allow. Four neighbours are computed at once.
+- Particles find walls by the side they came from, so open sheets and thin glass hold water. A particle remembers what is near, takes it along with the
+  wall, and asks again only after it has moved over it or another wall has come close. Steps are as long as the fastest neighbours allow. Eight neighbours
+  are computed at once, on processors with AVX2 in one go; both ways give the same bits.
 - A liquid's surface is meshed for each moment on demand, every separate drop on a grid of its own.
 - Results do not depend on the number of cores: each round reads the old values and writes new ones.
 
 **Liquids are drawn after everything solid,** with a copy of that picture behind them: bent by the surface, tinted by the way through (`transmission`). Scenes
 without liquids pay nothing. The lowest quality draws them as plain glass.
+
+**Effects are formulas of the time.** Fire, smoke, rain and the rest are objects of the kind `effect` that only hold a few numbers. `velune-render/effects.rs` works out
+where each particle is from its number and the time, so any moment can be drawn in any order, nothing is simulated or baked, and pictures, playback and
+video agree. The CPU places the particles and sorts them; one draw call shows them all, as quads that `vs_effect` and `speck` in `shader.wgsl` turn into flames,
+clouds, streaks, dots and paper. Colour is premultiplied: light has no alpha, smoke has. Up to 40 earlier places of a moving source (`TRAIL`) let its smoke stay
+behind. Rain asks once for each hand's breadth of ground how far it falls (`Roofs`). Fires add point lights without shadows. At rest the UI only moves the clock.
 
 **Clay.** A stroke with `detail` splits long edges under the brush and joins short ones, so a box with six faces can be sculpted. The evaluator goes on from
 the longest part of a list of strokes that it knows, so a new stroke costs only itself.
@@ -143,7 +157,8 @@ reaches back to the beginning. If it does not, the history is dropped and the do
 
 ## Mesh bytes (`/meshes`, core to renderer, each after its length)
 
-Little endian. `u32` magic `FRM3`, then vertex, index, group and edge count; then
+Little endian. `u32` magic `FRM4`, then vertex, index, group and edge count and flags (1: indices are `u16`, padded to 4 bytes; 2: a liquid, without face
+ids and original vertices); then
 
 - vertices `f32 pos[3], i16 normal[2]` (octahedral), 16 bytes, shared between triangles where the shading is smooth
 - indices `u32`, then one `u32` face id per triangle (only for picking)
@@ -177,5 +192,7 @@ so only composed texts need `` t`…` ``. What has no entry shows in English; me
 - No inverse kinematics: feet are kept on the ground by the keys.
 - Physics: cloth and liquids do not touch each other, nothing breaks or tears, obstacles bent by joints are stiff between the joints, and
   obstacles that change their recipe keep their first shape. Runs end after 120 s.
+- Effects: particles pass through things, except rain, snow and confetti, which land on what does not move while the timeline runs. They cast no shadows, and
+  depth of field blurs them like what is behind them. Not in GLB.
 - No B-rep, so no STEP.
 - Shadows come from one sun and two spots; point lights cast none.

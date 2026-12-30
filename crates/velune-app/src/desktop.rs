@@ -71,6 +71,9 @@ pub fn run(app: Arc<App>, runtime: tokio::runtime::Runtime, file: Option<PathBuf
         let _ = std::fs::rename(&backup, backup.with_extension("damaged"));
         eprintln!("could not recover the autosave: {e:#}");
     }
+    // Windows needs a while, and some cores, for the window; the project gets ready on the others.
+    let early = app.clone();
+    std::thread::spawn(move || early.prepare(rayon::current_num_threads() / 2));
     let started = runtime.block_on(http::start(app.clone(), port))?;
     runtime.spawn(autosave(app.clone(), backup.clone()));
 

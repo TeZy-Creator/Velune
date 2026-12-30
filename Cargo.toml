@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/velune-core", "crates/velune-render", "crates/velune-texture", "crates/velune-app"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -34,3 +34,9 @@ strip = "debuginfo" # wasm-bindgen reads what else is stripped
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# Nearly as fast as a release and ready much sooner: for measuring.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

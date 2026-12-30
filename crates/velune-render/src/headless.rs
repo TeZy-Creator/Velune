@@ -1,3 +1,6 @@
+use std::collections::VecDeque;
+use std::sync::mpsc::Receiver;
+
 use anyhow::{Result, anyhow, ensure};
 
 use crate::{Camera, Highlight, Hit, MeshData, Renderer, Scene};
@@ -12,6 +15,20 @@ pub struct Headless {
     adapter: wgpu::AdapterInfo,
     /// The last targets, with their size.
     targets: ((u32, u32), Vec<(wgpu::Texture, wgpu::Buffer)>),
+    /// Pictures of a film that the graphics card still works on.
+    film: VecDeque<Shot>,
+}
+
+struct Shot {
+    size: (u32, u32),
+    target: usize,
+    work: Option<wgpu::SubmissionIndex>,
+    ready: Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
+/// Bytes from one row of a picture to the next.
+fn row(width: u32) -> u32 {
+    (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
 impl Headless {
@@ -43,7 +60,7 @@ impl Headless {
                 match adapter.request_device(&crate::device_descriptor(&adapter)).await {
                     Ok((device, queue)) => {
                         let renderer = Renderer::new(device.clone(), queue.clone(), FORMAT);
-                        return Ok(Self { renderer, device, queue, adapter: adapter.get_info(), targets: Default::default() });
+                        return Ok(Self { renderer, device, queue, adapter: adapter.get_info(), targets: Default::default(), film: Default::default() });
                     }
                     Err(e) => failure = e.into(),
                 }
@@ -82,10 +99,9 @@ impl Headless {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
-            let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: row as u64 * height as u64,
+                size: row(width) as u64 * height as u64,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
@@ -116,41 +132,66 @@ impl Headless {
     /// One picture per camera. The GPU gets all the work before anybody waits for it.
     pub fn views(&mut self, cameras: &[Camera], width: u32, height: u32) -> Result<Vec<Vec<u8>>> {
         let max = self.device.limits().max_texture_dimension_2d.min(4096);
-        let (width, height) = (width.clamp(1, max), height.clamp(1, max));
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let targets = self.targets(width, height, cameras.len()).to_vec();
-        let (tx, rx) = std::sync::mpsc::channel();
-        for (camera, (texture, buffer)) in cameras.iter().zip(&targets) {
-            self.renderer.render(&texture.create_view(&Default::default()), width, height, camera);
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
-                },
-                texture.size(),
-            );
-            self.queue.submit([encoder.finish()]);
-            let tx = tx.clone();
-            buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-                let _ = tx.send(r);
-            });
+        let size = (width.clamp(1, max), height.clamp(1, max));
+        // What a film that broke off has left behind.
+        while let Some(s) = self.film.pop_front() {
+            self.develop(s)?;
         }
-        self.device.poll(wgpu::PollType::wait_indefinitely())?;
-        targets
-            .iter()
-            .map(|(_, buffer)| {
-                rx.recv()??;
-                let data = buffer.get_mapped_range(..)?;
-                let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-                data.chunks(row as usize).for_each(|r| pixels.extend_from_slice(&r[..width as usize * 4]));
-                ensure!(pixels.len() == (width * height * 4) as usize, "short readback");
-                drop(data);
-                buffer.unmap();
-                Ok(pixels)
-            })
-            .collect()
+        let shots: Vec<Shot> = cameras.iter().enumerate().map(|(i, c)| self.shoot(c, size, i)).collect();
+        shots.into_iter().map(|s| self.develop(s)).collect()
+    }
+
+    /// The next picture of a film, or with `None` one that is still to come. It returns pictures in order but later than they were asked
+    /// for, because the graphics card draws the next ones while somebody uses the last.
+    pub fn film(&mut self, camera: Option<&Camera>, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
+        const AHEAD: usize = 2;
+        let done = match self.film.len() > AHEAD || camera.is_none() {
+            true => self.film.pop_front(),
+            false => None,
+        };
+        let target = done.as_ref().map_or(self.film.len(), |s| s.target);
+        let pixels = done.map(|s| self.develop(s)).transpose()?;
+        if let Some(c) = camera {
+            let shot = self.shoot(c, (width, height), target);
+            self.film.push_back(shot);
+        }
+        Ok(pixels)
+    }
+
+    /// Sends a picture to the graphics card.
+    fn shoot(&mut self, camera: &Camera, size: (u32, u32), target: usize) -> Shot {
+        let (texture, buffer) = self.targets(size.0, size.1, target + 1)[target].clone();
+        self.renderer.render(&texture.create_view(&Default::default()), size.0, size.1, camera);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row(size.0)), rows_per_image: None },
+            },
+            texture.size(),
+        );
+        let work = self.queue.submit([encoder.finish()]);
+        let (tx, ready) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        Shot { size, target, work, ready }
+    }
+
+    /// Waits for a picture and takes it.
+    fn develop(&self, shot: Shot) -> Result<Vec<u8>> {
+        self.device.poll(wgpu::PollType::Wait { submission_index: shot.work, timeout: None })?;
+        shot.ready.recv()??;
+        let (width, height) = shot.size;
+        let buffer = &self.targets.1[shot.target].1;
+        let data = buffer.get_mapped_range(..)?;
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        data.chunks(row(width) as usize).for_each(|r| pixels.extend_from_slice(&r[..width as usize * 4]));
+        ensure!(pixels.len() == (width * height * 4) as usize, "short readback");
+        drop(data);
+        buffer.unmap();
+        Ok(pixels)
     }
 
     /// Picks in the scene of the last `render` call.

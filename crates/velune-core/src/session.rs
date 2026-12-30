@@ -700,6 +700,7 @@ impl Session {
             }
             None => self.doc.clone(),
         };
+        let whole = doc.clone();
         if let Some(t) = time {
             doc = Arc::new(anim::at(&doc, &ev, t)?);
         }
@@ -713,6 +714,10 @@ impl Session {
         };
         let (mut v, shapes) = view::scene(&pass, &moved)?;
         v["rev"] = json!(self.rev);
+        v["time"] = json!(time);
+        if let Some(t) = time {
+            view::trails(&ev, &whole, t, &mut v)?;
+        }
         self.show(shapes);
         Ok(v)
     }
@@ -826,7 +831,7 @@ pub fn rehearse((ev, old, mut commands): (Arc<Evaluator>, Arc<Document>, Vec<Val
             return; // the real run reports it
         }
     }
-    crate::eval::warm(&ev, &doc, Some(&old), actor.is_agent());
+    crate::eval::warm(&ev, &doc, Some(&old), actor.is_agent(), rayon::current_num_threads());
 }
 
 fn who(a: &Actor) -> String {

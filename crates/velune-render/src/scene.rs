@@ -139,6 +139,8 @@ pub struct Environment {
     pub exposure: f32,
     pub bloom: f32,
     pub ao: f32,
+    /// Metres per second.
+    pub wind: [f32; 3],
 }
 
 impl Default for Environment {
@@ -153,6 +155,7 @@ impl Default for Environment {
             exposure: 1.0,
             bloom: 0.15,
             ao: 0.6,
+            wind: [0.0; 3],
         }
     }
 }
@@ -187,6 +190,9 @@ pub struct Scene {
     pub objects: Vec<Object>,
     pub materials: HashMap<String, Material>,
     pub lights: Vec<Light>,
+    pub effects: Vec<crate::effects::Effect>,
+    /// Second of the timeline that effects show; `None` at rest, where they follow the clock.
+    pub time: Option<f32>,
     pub environment: Environment,
     pub options: Options,
 }

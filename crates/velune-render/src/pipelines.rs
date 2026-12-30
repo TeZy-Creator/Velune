@@ -1,6 +1,6 @@
 //! Bind group layouts, samplers and the pipelines that draw the scene and its overlays.
 
-use crate::{DEPTH, mesh::Vertex, post::HDR};
+use crate::{DEPTH, effects::Particle, mesh::Vertex, post::HDR};
 
 pub(crate) struct Layouts {
     pub globals: wgpu::BindGroupLayout,
@@ -39,6 +39,8 @@ pub(crate) struct Set {
     pub grid: wgpu::RenderPipeline,
     /// Refracting surfaces; built when the first one is drawn.
     pub water: Option<Pair>,
+    /// Fire, smoke, rain; built when the first one is drawn.
+    pub effects: Option<wgpu::RenderPipeline>,
 }
 
 struct Kind<'a> {
@@ -183,6 +185,7 @@ impl Set {
             line: overlay("vs_line", "fs_line", &line, over.clone()),
             grid: overlay("vs_grid", "fs_grid", &[], over),
             water: None,
+            effects: None,
         }
     }
 
@@ -224,6 +227,17 @@ impl Set {
         if bends {
             water.skin.get_or_insert_with(|| make("vs_skin", "fs_water_skin", &mesh_buffers()));
         }
+    }
+
+    /// Light and smoke in one go: a particle adds its colour and hides as much as its alpha says.
+    pub fn effects(&mut self, device: &wgpu::Device, l: &Layouts, format: wgpu::TextureFormat, hdr: bool, samples: u32) {
+        self.effects.get_or_insert_with(|| {
+            let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+            let layout = wgpu::VertexBufferLayout { array_stride: size_of::<Particle>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attributes };
+            let (fs, layout_of, format, writes) = if hdr { ("fs_effect", &l.refract, HDR, wgpu::ColorWrites::COLOR) } else { ("fs_effect_low", &l.main, format, wgpu::ColorWrites::ALL) };
+            let target = target(format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), writes);
+            build(device, &l.shader, layout_of, Kind { vs: "vs_effect", fs: Some(fs), buffers: &[Some(layout)], cull: None, write: false, target, samples })
+        });
     }
 
     pub fn skin(&mut self, device: &wgpu::Device, l: &Layouts, format: wgpu::TextureFormat, hdr: bool, samples: u32) {

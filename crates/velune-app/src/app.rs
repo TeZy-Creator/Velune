@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use velune_core::doc::Document;
 use tokio::sync::watch;
 
 /// What agents are doing, shown live to the person.
@@ -27,6 +28,8 @@ pub struct App {
     activity: Mutex<VecDeque<Activity>>,
     renderer: Mutex<Option<Headless>>,
     pub drafts: Mutex<crate::draft::Known>,
+    /// The document whose shapes were worked out last.
+    ready: Mutex<Option<Arc<Document>>>,
     /// The language of the UI, for the dialogs that the UI does not draw itself.
     pub spanish: AtomicBool,
 }
@@ -39,6 +42,7 @@ impl Default for App {
             activity: Default::default(),
             renderer: Default::default(),
             drafts: Default::default(),
+            ready: Default::default(),
             spanish: Default::default(),
         }
     }
@@ -63,6 +67,9 @@ impl App {
         if let Some(p) = plan {
             rehearse(p, actor);
         }
+        if method == "view" {
+            self.prepare(rayon::current_num_threads());
+        }
         // So is a run of physics, which can take seconds.
         if let Some(t) = params["time"].as_f64() {
             let (ev, doc) = {
@@ -77,6 +84,26 @@ impl App {
         };
         self.changed.send_if_modified(|c| std::mem::replace(&mut c.0, rev) != rev);
         out
+    }
+
+    /// Works out all shapes on that many cores, and the textures beside it. Whoever comes while it runs waits instead of doing it again.
+    pub fn prepare(&self, cores: usize) {
+        let (ev, doc) = {
+            let s = self.session();
+            (s.evaluator().clone(), s.doc().clone())
+        };
+        let mut last = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref().is_some_and(|l| Arc::ptr_eq(l, &doc)) {
+            return;
+        }
+        let looks = |d: &Document| d.materials.values().filter_map(|m| m.texture.clone()).collect::<HashSet<_>>();
+        let old = last.as_ref().map(|l| looks(l)).unwrap_or_default();
+        let new: Vec<String> = looks(&doc).into_iter().filter(|t| !old.contains(t)).collect();
+        if !new.is_empty() {
+            std::thread::spawn(move || new.iter().for_each(|t| _ = velune_texture::shared(t)));
+        }
+        velune_core::eval::warm(&ev, &doc, last.as_deref(), false, cores);
+        *last = Some(doc);
     }
 
     pub fn human(&self, method: &str, params: Value) -> Result<Value> {

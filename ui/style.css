@@ -89,6 +89,7 @@ main { grid-area: m; position: relative; overflow: hidden; min-width: 0; }
 #gizmo .line { fill: none; stroke-width: 2.5; }
 #gizmo g:hover .line, #gizmo g.drag .line { stroke-width: 4; }
 #gizmo .joint { stroke: #ffffffb0; stroke-width: 1.5; }
+#gizmo .room { stroke: #ff7a1a90; fill: none; }
 #gizmo text { fill: var(--text); font-size: 12px; paint-order: stroke; stroke: #0009; stroke-width: 3px; }
 #marquee { position: absolute; border: 1px solid var(--hot); background: #ff7a1a1a; pointer-events: none; }
 #views { position: absolute; right: 8px; top: 8px; display: flex; padding: 2px; border-radius: 5px; background: var(--panel); }

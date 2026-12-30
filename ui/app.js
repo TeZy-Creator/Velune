@@ -382,13 +382,15 @@ async function main() {
   panels.physicsTime.play = () => { time.rewind(); time.play(); };
   panels.seeThrough.run = (id) => { view.setEye(id); refresh(); };
   panels.pickPicture.run = async (id) => { const image = await askPath("picture"); if (image) await act({ cmd: "set_material", id, set: { image } }, "Picture"); };
-  [S.ops] = await Promise.all([api("ops"), view.start()]);
+  const screen = view.start();
+  screen.catch(() => {}); // reported below, together with the rest
+  S.ops = await api("ops");
   panels.start();
   time.start();
   library.start();
   $("#empty-library").onclick = library.toggle;
   onSync(() => { header(); timeline(); proposals(); });
-  await sync(view.load);
+  await Promise.all([screen, sync(view.load)]);
   view.frame();
   follow();
   news().catch(() => {}); // without internet there is no news

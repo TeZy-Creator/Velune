@@ -54,13 +54,13 @@ fn pictures(own: Option<Arc<Vec<u8>>>, m: &Material) -> Result<Vec<(&'static str
         let Some(data) = own else { return Ok(vec![]) };
         return Ok(vec![("color", image::png(size, size, &data)?)]);
     }
-    let Some(data) = velune_texture::generate(name) else { return Ok(vec![]) };
+    let Some(data) = velune_texture::shared(name) else { return Ok(vec![]) };
     let a = linear(&m.color)?;
     let b = m.color2.as_ref().map_or(Ok(a.map(|x| x * 0.45)), |c| linear(c))?;
     let table: Vec<[u8; 3]> = (0..256)
         .map(|k| [0, 1, 2].map(|i| (srgb((a[i] + (b[i] - a[i]) * k as f64 / 255.0) as f32) * 255.0).round() as u8))
         .collect();
-    let (mut color, mut normal, mut rough) = (data.clone(), data.clone(), data.clone());
+    let (mut color, mut normal, mut rough) = (data.to_vec(), data.to_vec(), data.to_vec());
     for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
         let [r, g, b] = table[px[0] as usize];
         color[4 * i..4 * i + 4].copy_from_slice(&[r, g, b, 255]);

@@ -169,6 +169,36 @@ pub(crate) fn bends(o: &Object, mesh: &Mesh) -> bool {
     !o.bones.is_empty() && mesh.skin_buf.is_some()
 }
 
+/// What can be fallen on: box, matrix from the world, geometry. Bent things and `skip`ped ones are left out.
+pub(crate) type Roof<'a> = (Bounds, Mat4, &'a Mesh);
+
+pub(crate) fn roofs<'a>(scene: &Scene, meshes: &'a HashMap<String, Mesh>, skip: impl Fn(usize) -> bool) -> Vec<Roof<'a>> {
+    let rigid = scene.objects.iter().enumerate().filter(|(i, o)| !o.ghost && !skip(*i));
+    rigid.filter_map(|(_, o)| {
+        let mesh = meshes.get(&o.mesh).filter(|m| !m.data.indices.is_empty() && !bends(o, m))?;
+        let model = Mat4::from_cols_array(&o.matrix);
+        (model.determinant() != 0.0).then_some((object_bounds(o, mesh)?, model.inverse(), mesh))
+    }).collect()
+}
+
+/// Distance to the first thing on the way.
+pub(crate) fn fall(roofs: &[Roof], origin: Vec3, dir: Vec3, far: f32) -> Option<f32> {
+    let mut best = far;
+    let mut found = None;
+    for ((lo, hi), inv, mesh) in roofs {
+        let (a, b) = ((*lo - origin) * dir.recip(), (*hi - origin) * dir.recip());
+        let near = a.min(b).max_element().max(0.0);
+        if near > a.max(b).min_element() * 1.000_01 || near > best {
+            continue;
+        }
+        let bvh = mesh.bvh.get_or_init(|| Bvh::build(&mesh.data));
+        if let Some((_, d)) = bvh.cast(&mesh.data, inv.transform_point3(origin), inv.transform_vector3(dir), best) {
+            (best, found) = (d, Some(d));
+        }
+    }
+    found
+}
+
 /// The mesh in world space as its bones hold it, for picking and outlines. The GPU does this itself.
 pub(crate) fn bent(o: &Object, data: &MeshData) -> MeshData {
     let bones: Vec<Mat4> = o.bones.iter().map(Mat4::from_cols_array).collect();
@@ -231,7 +261,7 @@ pub fn pick(
     }
     let (object, mesh, data, model, t) = found?;
     let data: &MeshData = &data;
-    let face = data.faces[t as usize];
+    let face = data.faces.get(t as usize).copied().unwrap_or(t);
     let [p0, p1, p2] = tri(data, t);
     let normal = model.inverse().transpose().transform_vector3((p1 - p0).cross(p2 - p0)).normalize_or_zero();
     let point = origin + dir * best;

@@ -8,8 +8,10 @@ use anyhow::Result;
 use glam::{DAffine3, DVec3};
 use manifold_rust::collider::distance_triangle_triangle_squared;
 use manifold_rust::linalg::Vec3;
+use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Above this many triangles the exact, slower checks are skipped (and reported as skipped).
 const EXACT_LIMIT: usize = 60_000;
@@ -27,7 +29,7 @@ fn vec(v: DVec3) -> Value {
     json!(v.to_array().map(round))
 }
 
-/// World bounds of a mesh object, or of everything below a group.
+/// World bounds of a mesh object or an effect, or of everything below a group.
 pub fn world_bounds(pass: &Pass, id: &str) -> Result<Option<(DVec3, DVec3)>> {
     match &pass.doc.object(id)?.kind {
         Kind::Mesh { .. } => bounds(pass, id),
@@ -39,6 +41,11 @@ pub fn world_bounds(pass: &Pass, id: &str) -> Result<Option<(DVec3, DVec3)>> {
                 }
             }
             Ok(out)
+        }
+        Kind::Effect(e) => {
+            let ([w, d, h], m) = (e.size(), pass.world(id)?);
+            let corner = |i: usize| m.transform_point3(DVec3::new(w * ((i & 1) as f64 - 0.5), d * ((i >> 1 & 1) as f64 - 0.5), h * (i >> 2) as f64));
+            Ok((0..8).map(corner).map(|p| (p, p)).reduce(join))
         }
         _ => Ok(None),
     }
@@ -90,6 +97,7 @@ pub fn line(pass: &Pass, id: &str) -> Result<String> {
         Kind::Group => "group",
         Kind::Light(_) => "light",
         Kind::Camera(_) => "camera",
+        Kind::Effect(_) => "effect",
     };
     let mut out = format!("{id} {kind}");
     if let Some(m) = &o.material {
@@ -124,6 +132,7 @@ pub fn brief(pass: &Pass, id: &str) -> Result<Value> {
         Kind::Group => "group",
         Kind::Light(_) => "light",
         Kind::Camera(_) => "camera",
+        Kind::Effect(_) => "effect",
     };
     v.insert("kind".into(), json!(kind));
     if let Some(p) = &o.physics {
@@ -197,6 +206,7 @@ pub fn object(pass: &Pass, id: &str) -> Result<Value> {
         }
         Kind::Light(l) => v["light"] = serde_json::to_value(l)?,
         Kind::Camera(c) => v["camera"] = serde_json::to_value(c)?,
+        Kind::Effect(e) => v["effect"] = serde_json::to_value(e)?,
         Kind::Group => {}
     }
     Ok(v)
@@ -249,7 +259,7 @@ pub fn measure(pass: &Pass, a: &Anchor, b: &Anchor) -> Result<Value> {
     if let (Some(a), Some(b)) = (&a.object, &b.object) {
         let part = |id: &str| -> Result<Option<Part>> { Ok(part(pass, id).ok().flatten()) };
         if let (Some(a), Some(b)) = (part(a)?, part(b)?) {
-            v["surface_gap"] = json!(gap(&a, &b, f64::INFINITY).map(round));
+            v["surface_gap"] = json!(gap(&a, &b).map(round));
         }
     }
     Ok(v)
@@ -324,30 +334,27 @@ pub fn recipe_issues(pass: &Pass, id: &str) -> Vec<Value> {
     out
 }
 
+/// An object where it stands in the world.
 struct Part {
     id: String,
     min: DVec3,
     max: DVec3,
-    world: Mesh,
-    /// Made when a distance is asked for; one object is often compared with many.
-    solid: std::cell::OnceCell<Option<manifold_rust::manifold::Manifold>>,
-}
-
-impl Part {
-    fn solid(&self) -> Option<&manifold_rust::manifold::Manifold> {
-        self.solid.get_or_init(|| geom::to_manifold(&self.world).ok()).as_ref()
-    }
+    mesh: Arc<Mesh>,
+    /// The points of the mesh in the world.
+    pos: Vec<DVec3>,
 }
 
 fn part(pass: &Pass, id: &str) -> Result<Option<Part>> {
-    let mut m = (*pass.object(id)?.1).clone();
-    if pass.doc.object(id)?.rig.is_empty() {
+    let mesh = pass.object(id)?.1;
+    let pos = if pass.doc.object(id)?.rig.is_empty() {
         let w: DAffine3 = pass.world(id)?;
-        m.transform(&w);
+        mesh.pos.iter().map(|p| w.transform_point3(*p)).collect()
     } else {
-        m.pos = pass.posed(id)?;
-    }
-    Ok(m.bounds().map(|(min, max)| Part { id: id.into(), min, max, world: m, solid: Default::default() }))
+        pass.posed(id)?
+    };
+    let used = mesh.faces.iter().flat_map(|f| &f.v).map(|&v| pos[v as usize]);
+    let bounds = used.map(|p| (p, p)).reduce(join);
+    Ok(bounds.map(|(min, max)| Part { id: id.into(), min, max, mesh, pos }))
 }
 
 fn box_gap(a: &Part, b: &Part) -> f64 {
@@ -355,42 +362,49 @@ fn box_gap(a: &Part, b: &Part) -> f64 {
 }
 
 /// Distance between surfaces, 0 when they touch or overlap. None if it cannot be computed exactly.
-fn gap(a: &Part, b: &Part, search: f64) -> Option<f64> {
-    if a.world.faces.len() + b.world.faces.len() > EXACT_LIMIT {
-        return None;
-    }
-    if search.is_infinite() {
-        return Some(apart(a, b));
-    }
-    Some(a.solid()?.min_gap(b.solid()?, search))
+fn gap(a: &Part, b: &Part) -> Option<f64> {
+    (a.mesh.faces.len() + b.mesh.faces.len() <= EXACT_LIMIT).then(|| apart(a, b, None))
 }
 
 /// Distance between surfaces however far away. A first guess along the vertices rules out nearly every pair of triangles.
-fn apart(a: &Part, b: &Part) -> f64 {
+/// Whoever only wants to know whether it is at most `enough` gets any such distance, or one that is larger.
+fn apart(a: &Part, b: &Part, enough: Option<f64>) -> f64 {
     type Tri = [DVec3; 3];
-    let nearest = |m: &Mesh, p: DVec3| m.pos.iter().copied().min_by(|x, y| x.distance_squared(p).total_cmp(&y.distance_squared(p))).unwrap_or(p);
-    let mut p = (b.min + b.max) / 2.0;
     let mut best = f64::INFINITY;
-    for m in [&a.world, &b.world, &a.world, &b.world] {
-        let q = nearest(m, p);
-        (best, p) = (p.distance(q), q);
+    if let Some(enough) = enough {
+        best = enough * 2.0;
+    } else {
+        let nearest = |m: &Part, p: DVec3| m.pos.iter().copied().min_by(|x, y| x.distance_squared(p).total_cmp(&y.distance_squared(p))).unwrap_or(p);
+        let mut p = (b.min + b.max) / 2.0;
+        for m in [a, b, a, b] {
+            let q = nearest(m, p);
+            (best, p) = (p.distance(q), q);
+        }
     }
-    let boxed = |t: &Tri| (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+    let enough = enough.unwrap_or(0.0);
+    let boxed = |t: &[DVec3]| t.iter().fold((t[0], t[0]), |(lo, hi), &p| (lo.min(p), hi.max(p)));
     let gap = |a: (DVec3, DVec3), b: (DVec3, DVec3)| (a.0 - b.1).max(b.0 - a.1).max(DVec3::ZERO).length();
-    let close = |m: &Mesh, other: &Part| {
-        let tris = m.triangles().into_iter().map(|(t, _)| t.map(|v| m.pos[v as usize]));
-        let mut out: Vec<_> = tris.map(|t| (gap(boxed(&t), (other.min, other.max)), boxed(&t), t)).filter(|t| t.0 < best).collect();
-        out.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let close = |m: &Part, other: &Part| {
+        let other = (other.min, other.max);
+        let mut out = vec![];
+        for f in &m.mesh.faces {
+            let (lo, hi) = f.v.iter().map(|&v| m.pos[v as usize]).map(|p| (p, p)).reduce(join).unwrap_or_default();
+            if gap((lo, hi), other) < best {
+                let tris = m.mesh.triangulate(f).into_iter().map(|t| t.map(|v| m.pos[v as usize]));
+                out.extend(tris.map(|t| (gap(boxed(&t), other), boxed(&t), t)).filter(|t| t.0 < best));
+            }
+        }
+        out.sort_by(|x: &(f64, (DVec3, DVec3), Tri), y| x.0.total_cmp(&y.0));
         out
     };
-    let (ours, theirs) = (close(&a.world, b), close(&b.world, a));
+    let (ours, theirs) = (close(a, b), close(b, a));
     let plain = |t: &Tri| t.map(|p| Vec3::new(p.x, p.y, p.z));
     for (da, box_a, t) in &ours {
-        if *da >= best {
+        if *da >= best || best <= enough {
             break;
         }
         for (db, box_b, u) in &theirs {
-            if *db >= best {
+            if *db >= best || best <= enough {
                 break;
             }
             if gap(*box_a, *box_b) < best {
@@ -403,30 +417,29 @@ fn apart(a: &Part, b: &Part) -> f64 {
 
 /// Problems of every visible object, plus how parts relate in space.
 pub fn validate(pass: &Pass, only: Option<&BTreeSet<String>>) -> Result<Value> {
-    let mut issues = vec![];
-    let mut parts = vec![];
-    for (id, o) in &pass.doc.objects {
-        if !matches!(o.kind, Kind::Mesh { .. }) {
-            continue;
-        }
+    let (ev, doc) = (pass.evaluator(), pass.doc);
+    let meshes: Vec<&String> = doc.objects.iter().filter(|(_, o)| matches!(o.kind, Kind::Mesh { .. })).map(|o| o.0).collect();
+    let look = |pass: &Pass, id: &String| -> Result<(Vec<Value>, Option<Part>)> {
         let wanted = only.is_none_or(|s| s.contains(id));
-        let mut add = |mut i: Value| {
-            i["object"] = json!(id);
-            issues.push(i);
-        };
-        match pass.object(id) {
-            Err(e) if wanted => add(issue("error", "recipe", format!("{e:#}"), "fix the named step with update_node")),
-            Err(_) => {}
+        let (mut own, world) = match pass.object(id) {
+            Err(e) if wanted => (vec![issue("error", "recipe", format!("{e:#}"), "fix the named step with update_node")], None),
+            Err(_) => (vec![], None),
             Ok(found) => {
-                if wanted {
-                    pass.facts(&found).issues.iter().cloned().chain(recipe_issues(pass, id)).for_each(&mut add);
-                }
-                if pass.doc.shown(id) {
-                    parts.extend(part(pass, id)?);
-                }
+                let own = if wanted { pass.facts(&found).issues.iter().cloned().chain(recipe_issues(pass, id)).collect() } else { vec![] };
+                (own, if doc.shown(id) { part(pass, id)? } else { None })
             }
-        }
-    }
+        };
+        own.iter_mut().for_each(|i| i["object"] = json!(id));
+        Ok((own, world))
+    };
+    // A few objects at a time on every core.
+    let seen: Vec<Vec<(Vec<Value>, Option<Part>)>> = meshes.par_chunks(8).map(|ids| {
+        let pass = ev.pass(doc)?;
+        ids.iter().map(|id| look(&pass, id)).collect::<Result<_>>()
+    }).collect::<Result<_>>()?;
+    let (issues, parts): (Vec<_>, Vec<_>) = seen.into_iter().flatten().unzip();
+    let mut issues: Vec<Value> = issues.into_iter().flatten().collect();
+    let parts: Vec<Part> = parts.into_iter().flatten().collect();
     // Parts closer than this count as touching.
     let touch = 1e-4;
     // The ground is one more member: parts that both stand on it need no comparing.
@@ -446,7 +459,7 @@ pub fn validate(pass: &Pass, only: Option<&BTreeSet<String>>) -> Result<Value> {
                 continue;
             }
             // Open or very dense meshes fall back to "boxes touch".
-            if gap(a, b, touch * 2.0).is_none_or(|g| g <= touch) {
+            if a.mesh.faces.len() + b.mesh.faces.len() > EXACT_LIMIT || apart(a, b, Some(touch)) <= touch {
                 let (x, y) = (root(&mut group, i), root(&mut group, j));
                 group[x.min(y)] = x.max(y);
             }
@@ -466,7 +479,7 @@ pub fn validate(pass: &Pass, only: Option<&BTreeSet<String>>) -> Result<Value> {
             }
         }
         if let Some((d, j)) = near {
-            let d = gap(&parts[i], &parts[j], f64::INFINITY).unwrap_or(d);
+            let d = gap(&parts[i], &parts[j]).unwrap_or(d);
             let msg = format!("touches neither the ground nor anything standing on it; nearest is '{}', {} m away", parts[j].id, round(d));
             let mut v = issue("warning", "floating", msg, "use place to attach it, unless it is meant to float");
             v["object"] = json!(parts[i].id);
@@ -483,9 +496,16 @@ pub fn overlap(pass: &Pass, a: &str, b: &str) -> Result<Value> {
     let empty = || anyhow::anyhow!("both objects need geometry");
     let (a, b) = (part(pass, a)?.ok_or_else(empty)?, part(pass, b)?.ok_or_else(empty)?);
     if box_gap(&a, &b) > 0.0 {
-        return Ok(json!({"overlap_volume": 0.0, "surface_gap": gap(&a, &b, f64::INFINITY).map(round)}));
+        return Ok(json!({"overlap_volume": 0.0, "surface_gap": gap(&a, &b).map(round)}));
     }
-    let (x, y) = (geom::to_manifold(&a.world)?, geom::to_manifold(&b.world)?);
+    let solid = |p: &Part, id: &str| -> Result<_> {
+        let mut m = Mesh { pos: p.pos.clone(), faces: p.mesh.faces.clone(), clean: false };
+        if pass.doc.object(id)?.rig.is_empty() && pass.world(id)?.matrix3.determinant() < 0.0 {
+            m.flip();
+        }
+        geom::to_manifold(&m)
+    };
+    let (x, y) = (solid(&a, &a.id)?, solid(&b, &b.id)?);
     Ok(json!({"overlap_volume": round(x.intersection(&y).volume()), "surface_gap": round(x.min_gap(&y, 1.0))}))
 }
 
@@ -594,10 +614,24 @@ pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>, wet: bool) ->
         groups.push([groups.last().map_or(0, |g| g[0] + g[1]), s.0.len() as u32, i as u32]);
     }
     let weights: Vec<crate::rig::Weight> = skin.map_or(vec![], |s| source.iter().map(|&v| s[v as usize]).collect());
-    let header = [0x334D5246, verts.len() as u32, tris.len() as u32 * 3, slots.len() as u32, edges.len() as u32];
+    // Two bytes are enough for the corners of most meshes; padded to an even number of them.
+    let narrow = verts.len() <= 65536;
+    let short: Vec<u16> = if narrow { by_slot.iter().flat_map(|s| &s.0).map(|&i| i as u16).chain((tris.len() % 2 == 1).then_some(0)).collect() } else { vec![] };
+    let flags = narrow as u32 | (wet as u32) << 1;
+    let header = [0x344D5246, verts.len() as u32, tris.len() as u32 * 3, slots.len() as u32, edges.len() as u32, flags];
     let mut parts: Vec<&[u8]> = vec![bytemuck::cast_slice(&header), bytemuck::cast_slice(&verts)];
-    parts.extend(by_slot.iter().map(|s| bytemuck::cast_slice::<u32, u8>(&s.0)));
-    parts.extend(by_slot.iter().map(|s| bytemuck::cast_slice::<u32, u8>(&s.1)));
-    parts.extend([bytemuck::cast_slice(&groups), bytemuck::cast_slice(&source), bytemuck::cast_slice(&edges), weights.as_flattened().as_flattened()]);
+    if narrow {
+        parts.push(bytemuck::cast_slice(&short));
+    } else {
+        parts.extend(by_slot.iter().map(|s| bytemuck::cast_slice::<u32, u8>(&s.0)));
+    }
+    if !wet {
+        parts.extend(by_slot.iter().map(|s| bytemuck::cast_slice::<u32, u8>(&s.1)));
+    }
+    parts.push(bytemuck::cast_slice(&groups));
+    if !wet {
+        parts.push(bytemuck::cast_slice(&source));
+    }
+    parts.extend([bytemuck::cast_slice(&edges), weights.as_flattened().as_flattened()]);
     parts.concat()
 }

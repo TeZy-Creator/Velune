@@ -5,6 +5,9 @@ import { $, $$, h, S, get, request, toast, attempt, refresh, onSync, primary, ob
 const canvas = $("#view"), svg = $("#gizmo");
 const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], COLORS = ["#e5534b", "#6fb04a", "#4a90d9"], HOT = "#ff7a1a";
 let vp, dirty = true, scene = { objects: [] };
+/** Resolves when the graphics card is ready. What it will show is fetched meanwhile. */
+let go;
+const ready = new Promise((r) => (go = r));
 const pictures = new Set();
 /** auto starts high and steps down until moving the camera feels smooth on this computer. */
 const LEVELS = ["low", "medium", "high"];
@@ -91,8 +94,8 @@ export function look(name) {
 /** Loads missing meshes, then shows the scene. False if a mesh vanished because the document moved on. */
 export async function load(view) {
   const keys = [...new Set(view.objects.map((o) => o.mesh))];
-  if (!(await loadMeshes(keys))) return false;
-  await loadPictures(view.materials);
+  const [whole] = await Promise.all([loadMeshes(keys), loadPictures(view.materials), ready]);
+  if (!whole) return false;
   scene = view;
   draw();
   if (S.eye) camera();
@@ -100,11 +103,12 @@ export async function load(view) {
   return true;
 }
 async function loadMeshes(keys) {
-  const missing = keys.filter((k) => !vp.hasMesh(k));
+  const missing = keys.filter((k) => !vp?.hasMesh(k));
   while (missing.length) {
     const some = missing.splice(0, 200), r = await request("/meshes", some);
     if (!r.ok) return false;
     const all = new Uint8Array(await r.arrayBuffer()), size = new DataView(all.buffer);
+    await ready;
     let at = 0;
     for (const k of some) {
       const n = size.getUint32(at, true);
@@ -118,13 +122,20 @@ async function loadPictures(materials) {
   const patterns = new Set(Object.values(materials).map((m) => m.texture).filter((t) => t && !t.startsWith("image:") && !pictures.has(t)));
   await Promise.all([...patterns].map(async (t) => {
     const r = await get(`/texture/${t}`);
-    if (r.ok && vp.setPattern(t, new Uint8Array(await r.arrayBuffer()))) pictures.add(t);
+    if (!r.ok) return;
+    const data = new Uint8Array(await r.arrayBuffer());
+    await ready;
+    if (vp.setPattern(t, data)) pictures.add(t);
   }));
   for (const m of Object.values(materials)) {
     const id = m.texture?.startsWith("image:") && m.texture.slice(6);
     if (!id || pictures.has(id)) continue;
     const r = await get(`/image/${id}`);
-    if (r.ok) { vp.setImage(id, 512, 512, new Uint8Array(await r.arrayBuffer())); pictures.add(id); }
+    if (!r.ok) continue;
+    const data = new Uint8Array(await r.arrayBuffer());
+    await ready;
+    vp.setImage(id, 512, 512, data);
+    pictures.add(id);
   }
 }
 /** What the renderer has. Selecting something needs no new scene. */
@@ -194,7 +205,7 @@ export function setEye(id) {
   if (!id || !player.on) camera();
 }
 
-const matrix = (id) => scene.objects.find((o) => o.id === id)?.matrix ?? null;
+const matrix = (id) => [...scene.objects, ...(scene.effects ?? [])].find((o) => o.id === id)?.matrix ?? null;
 
 const level = () => (quality.choice === "auto" ? quality.level : quality.choice);
 /** Physical pixels per CSS pixel. Weak GPUs get fewer: the cheapest speed-up there is. */
@@ -217,13 +228,21 @@ function judge(now) {
   frames.length = 0;
   if (typical > 30 && i > 0) { localStorage.level = quality.level = LEVELS[i - 1]; draw(); }
 }
-let idle = true, last = 0;
+let idle = true, last = 0, ticked = 0;
 function loop(now) {
   if (player.playing) {
     const t = player.t + Math.min(now - last, 100) / 1000, end = t >= player.duration;
     if (end && !clip.head.loop) { scrub(player.duration); player.stop(); } else scrub(end ? t % player.duration : t);
   }
   last = now;
+  // Effects go on by themselves while nothing holds the time; half the frames are enough and leave room for the work.
+  let alone = false;
+  if (!player.on && S.time === null && scene.effects?.length && now - ticked > 28) {
+    ticked = now;
+    vp.setClock((now / 1000) % 1000);
+    alone = !dirty;
+    dirty = true;
+  }
   const dpr = density(), w = Math.round(canvas.clientWidth * dpr), ht = Math.round(canvas.clientHeight * dpr);
   if (w && ht && (canvas.width !== w || canvas.height !== ht)) {
     vp.resize(w, ht);
@@ -232,7 +251,8 @@ function loop(now) {
   if (dirty) {
     dirty = false;
     vp.render();
-    if (!idle) judge(now); else before = now;
+    // The pace of the effects says nothing about the computer.
+    if (!idle && !alone) judge(now); else before = now;
     idle = false;
   } else idle = true;
   requestAnimationFrame(loop);
@@ -474,11 +494,17 @@ function joints() {
       return [g];
     })];
 }
-/** Lights and cameras have no surface to click, so they get a small sign. */
+/** The room that a chosen effect fills. */
+function box({ matrix, size: [w, d, height] }) {
+  const p = (i) => point(matrix, [w * ((i & 1) - 0.5), d * (((i >> 1) & 1) - 0.5), height * (i >> 2)]);
+  return [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [1, 2, 4].filter((b) => !(i & b)).map((b) => el("path", { class: "room", d: path([p(i), p(i | b)]) })));
+}
+/** Lights, cameras and effects have no surface to click, so they get a small sign. */
 function markers() {
   if (S.preview) return [];
-  const all = [...(scene.lights ?? []).filter((l) => l.id).map((l) => [l, "M0-8V8M-8 0H8M-6-6 6 6M-6 6 6-6"]), ...(scene.cameras ?? []).map((c) => [c, "M-8-5H4V5H-8ZM4 0 9-4V4Z"])];
-  return [...joints(), ...all.flatMap(([o, d]) => {
+  const all = [...(scene.lights ?? []).filter((l) => l.id).map((l) => [l, "M0-8V8M-8 0H8M-6-6 6 6M-6 6 6-6"]), ...(scene.cameras ?? []).map((c) => [c, "M-8-5H4V5H-8ZM4 0 9-4V4Z"]),
+    ...(scene.effects ?? []).map((e) => [e, "M0-9C1-4 6-3 6 3A6 6 0 0 1-6 3C-6 0-4-1-3-4-2-2-1-2 0-3 1-5-1-7 0-9Z"])];
+  return [...joints(), ...(scene.effects ?? []).filter((e) => S.objects.includes(e.id)).flatMap(box), ...all.flatMap(([o, d]) => {
     if (o.id === S.eye) return [];
     const p = screen(column(o.matrix, 3));
     if (!p) return [];
@@ -672,5 +698,6 @@ export async function start() {
   });
   look("iso");
   requestAnimationFrame(loop);
+  go();
 }
 export const cursorPoint = () => cam.target;

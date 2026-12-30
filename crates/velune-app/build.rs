@@ -1,5 +1,9 @@
 fn main() {
     println!("cargo:rerun-if-changed=../../ui");
+    // The video encoder silently leaves out its fast parts without it.
+    if std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "x86_64") && std::process::Command::new("nasm").arg("-v").output().is_err() {
+        println!("cargo:warning=nasm is not on the PATH: exporting video will be several times slower");
+    }
     #[cfg(feature = "desktop")]
     tauri_build::build();
     // An agent starts this program for every session and mostly needs no window, no network and no graphics.

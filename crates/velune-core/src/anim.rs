@@ -329,9 +329,20 @@ fn set(doc: &mut Document, target: &str, v: Value) -> Result<()> {
                     crate::doc::hex(&l.color)?;
                 }
                 ("fov" | "aperture" | "focus", Kind::Camera(c)) => field(c, k, v)?,
+                ("amount" | "color" | "size", Kind::Effect(e)) => {
+                    match axis {
+                        Some(i) => {
+                            let mut size = e.size();
+                            *size.get_mut(i).context("only x, y and z")? = serde_json::from_value(v)?;
+                            e.size = Some(size);
+                        }
+                        None => field(e, k, v)?,
+                    }
+                    e.check()?;
+                }
                 _ => bail!(
                     "'{}' has no '{k}' to animate (every object: position rotation scale visible look_at, attached ones offset; lights: \
-                     intensity color angle softness; cameras: fov aperture focus)",
+                     intensity color angle softness; cameras: fov aperture focus; effects: amount color size)",
                     o.name
                 ),
             }
@@ -533,6 +544,11 @@ fn differences(a: &Document, b: &Document) -> Result<Vec<(String, Value)>> {
         match (&old.kind, &new.kind) {
             (Kind::Light(x), Kind::Light(y)) => fields(&format!("{id}."), x, y, &mut out)?,
             (Kind::Camera(x), Kind::Camera(y)) => fields(&format!("{id}."), x, y, &mut out)?,
+            (Kind::Effect(x), Kind::Effect(y)) => {
+                // A natural size is a size, too, or there would be nothing to start from.
+                let whole = |e: &crate::effect::Effect| crate::effect::Effect { size: Some(e.size()), ..e.clone() };
+                fields(&format!("{id}."), &whole(x), &whole(y), &mut out)?
+            }
             (Kind::Mesh { nodes: x, .. }, Kind::Mesh { nodes: y, .. }) => {
                 for (x, y) in x.iter().zip(y).filter(|(x, y)| x.id == y.id) {
                     fields(&format!("{id}/{}.", y.id), &x.op, &y.op, &mut out)?;

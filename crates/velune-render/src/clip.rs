@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
 use serde::Deserialize;
 
+use crate::effects::{Effect, TRAIL};
 use crate::scene::*;
 
 type Matrix = [f32; 16];
@@ -62,6 +63,14 @@ struct Eye {
 }
 
 #[derive(Deserialize)]
+struct MovedEffect {
+    look: Effect,
+    path: Option<usize>,
+    looks: Option<Vec<Effect>>,
+    shown: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
 struct Head {
     fps: f32,
     frames: usize,
@@ -70,6 +79,8 @@ struct Head {
     suns: Option<Vec<Light>>,
     moved_lights: Vec<MovedLight>,
     cameras: Vec<Eye>,
+    #[serde(default)]
+    effects: Vec<MovedEffect>,
     materials: HashMap<String, Material>,
     material_series: HashMap<String, Vec<Material>>,
     environment: Environment,
@@ -110,11 +121,12 @@ impl Clip {
         });
         let lights = head.moved_lights.iter().all(|l| l.light < head.lights.len() && fits(&l.path) && long(l.props.as_ref().map(Vec::len)));
         let cameras = head.cameras.iter().all(|c| fits(&c.path) && long(c.props.as_ref().map(Vec::len)));
+        let effects = head.effects.iter().all(|e| fits(&e.path) && long(e.looks.as_ref().map(Vec::len)) && long(e.shown.as_ref().map(Vec::len)));
         let looks = head.material_series.values().all(|m| m.len() == count)
             && long(head.environment_series.as_ref().map(Vec::len))
             && long(head.suns.as_ref().map(Vec::len))
             && !head.lights.is_empty();
-        ensure!(objects && lights && cameras && looks, "clip: does not match its header");
+        ensure!(objects && lights && cameras && effects && looks, "clip: does not match its header");
         Ok(Self { head, data })
     }
 
@@ -128,7 +140,14 @@ impl Clip {
             lights: h.lights.clone(),
             environment: h.environment.clone(),
             options,
+            ..Default::default()
         }
+    }
+
+    /// Whether an object of the scene never moves or changes.
+    pub(crate) fn still(&self, object: usize) -> bool {
+        let o = &self.head.objects[object];
+        o.path.is_none() && o.picks.is_none() && o.shown.is_none() && o.bone_paths.iter().all(Option::is_none)
     }
 
     pub fn meshes(&self) -> HashSet<String> {
@@ -196,6 +215,16 @@ impl Clip {
         }
         if let Some(e) = &h.environment_series {
             scene.environment = e[i].clone();
+        }
+        scene.time = Some(seconds);
+        scene.effects.clear();
+        for m in h.effects.iter().filter(|m| m.shown.as_ref().is_none_or(|s| s[i] == 1)) {
+            let mut e = m.looks.as_ref().map_or(&m.look, |l| &l[i]).clone();
+            if let Some(c) = m.path {
+                e.matrix = self.matrix(c, at);
+                e.trail = (0..TRAIL.1).map(|k| self.matrix(c, self.at(seconds - k as f32 * TRAIL.0))).collect();
+            }
+            scene.effects.push(e);
         }
         moved
     }

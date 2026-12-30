@@ -14,6 +14,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,7 +148,12 @@ async fn meshes(State(app): State<Arc<App>>, Json(keys): Json<Vec<String>>) -> R
     let Some(found) = found else { return StatusCode::NOT_FOUND.into_response() };
     let make = move || {
         let all: Vec<Vec<u8>> = found.par_iter().map(|m| m.bytes()).collect();
-        Ok(all.iter().flat_map(|b| [&(b.len() as u32).to_le_bytes()[..], b].concat()).collect::<Vec<u8>>())
+        let mut out = Vec::with_capacity(all.iter().map(|b| b.len() + 4).sum());
+        for b in all {
+            out.extend((b.len() as u32).to_le_bytes());
+            out.extend(b);
+        }
+        Ok(out)
     };
     match blocking(make).await {
         Ok(b) => ([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response(),
@@ -162,18 +168,9 @@ async fn clip(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-/// Built-in textures are made here, on all cores, and once per run; the browser would need many times longer.
+/// Built-in textures are made here, on all cores; the browser would need many times longer.
 async fn texture(Path(name): Path<String>) -> Response {
-    static MADE: std::sync::Mutex<Vec<(String, Bytes)>> = std::sync::Mutex::new(vec![]);
-    let find = |n: &str| MADE.lock().unwrap().iter().find(|t| t.0 == n).map(|t| t.1.clone());
-    let made = match find(&name) {
-        Some(t) => Some(t),
-        None => blocking(move || {
-            let t = velune_texture::generate(&name).map(Bytes::from);
-            MADE.lock().unwrap().extend(t.clone().map(|t| (name, t)));
-            Ok(t)
-        }).await.ok().flatten(),
-    };
+    let made = blocking(move || Ok(velune_texture::shared(&name).map(Bytes::from_static))).await.ok().flatten();
     match made {
         Some(t) => ([(header::CONTENT_TYPE, "application/octet-stream")], t).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -247,10 +244,23 @@ async fn info(State(app): State<Arc<App>>, Query(ui): Query<Language>) -> Respon
     Json(json!({"exe": exe, "version": env!("CARGO_PKG_VERSION")})).into_response()
 }
 
+/// The page asks for its scripts below a name that changes with their content. So the window may keep them, together with what it
+/// compiled them to, and starts faster from the second time on.
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let mut h = std::hash::DefaultHasher::new();
+    Ui::iter().for_each(|f| (&f, Ui::get(&f).map(|f| f.metadata.sha256_hash())).hash(&mut h));
+    format!("{:016x}", h.finish())
+});
+
 async fn asset(r: Request) -> Response {
     let path = match r.uri().path().trim_start_matches('/') {
         "" => "index.html",
         p => p,
+    };
+    let (path, keep) = match path.strip_prefix("v/").and_then(|p| p.split_once('/')) {
+        Some((v, p)) if v == *BUILD => (p, "max-age=31536000, immutable"),
+        Some(_) => return StatusCode::NOT_FOUND.into_response(),
+        None => (path, "no-cache"),
     };
     let Some(f) = Ui::get(path) else { return StatusCode::NOT_FOUND.into_response() };
     let kind = match path.rsplit('.').next().unwrap_or("") {
@@ -264,5 +274,6 @@ async fn asset(r: Request) -> Response {
         _ => "application/octet-stream",
     };
     let csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.github.com; frame-ancestors 'none'";
-    ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::CONTENT_SECURITY_POLICY, csp)], f.data).into_response()
+    let data = if path == "index.html" { String::from_utf8_lossy(&f.data).replace("{v}", &format!("v/{}", *BUILD)).into_bytes().into() } else { f.data };
+    ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, keep), (header::CONTENT_SECURITY_POLICY, csp)], data).into_response()
 }
