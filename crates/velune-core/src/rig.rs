@@ -88,8 +88,16 @@ pub fn weights(mesh: &Mesh, bones: &[Bone]) -> Vec<Weight> {
 }
 
 impl Pass<'_> {
+    /// Whether bones move its parts: those of a rig, or the shards of something broken.
+    pub fn bends(&self, id: &str) -> Result<bool> {
+        Ok(!self.doc.object(id)?.rig.is_empty() || self.doc.moment.as_ref().is_some_and(|m| m.shards(id).is_some()))
+    }
+
     /// For each bone the matrix from the mesh at rest to the world now. Empty without a rig.
     pub fn bones(&self, id: &str) -> Result<Vec<DAffine3>> {
+        if let Some(shards) = self.doc.moment.as_ref().and_then(|m| m.bones(id)) {
+            return Ok(shards);
+        }
         self.doc.object(id)?.rig.iter().map(|b| Ok(self.world(&b.id)? * matrix(&b.bind).inverse())).collect()
     }
 

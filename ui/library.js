@@ -3,7 +3,7 @@ import { $, h, S, t, lang, post, act, apply, attempt, toast, sync, onSync, objec
 import * as view from "./view.js";
 
 const KINDS = [["furniture", "Furniture"], ["things", "Things"], ["effects", "Effects"], ["nature", "Nature"], ["outdoors", "Outdoors"], ["characters", "Characters"]];
-const EXAMPLES = [["cafe", "Café"], ["room", "Living room"], ["breakfast", "Breakfast, with honey"], ["campfire", "Campfire by night"], ["village", "Village from the library"], ["walker", "Walker"], ["gears", "Gears"], ["tank", "Water tank"]];
+const EXAMPLES = [["cafe", "Café"], ["room", "Living room"], ["breakfast", "Breakfast, with honey"], ["courtyard", "Courtyard with a tap"], ["campfire", "Campfire by night"], ["village", "Village from the library"], ["walker", "Walker"], ["gears", "Gears"], ["tank", "Water tank"]];
 const title = (s) => s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 const el = $("#library");
 export const nameOf = (p) => (lang === "es" ? p.es : p.name);

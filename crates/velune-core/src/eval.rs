@@ -377,6 +377,9 @@ impl<'a> Pass<'a> {
 
     /// Bone weights of a rigged object, with a key for mesh and weights together.
     pub fn skin(&self, id: &str, key: u64, mesh: &Mesh) -> Result<Option<(u64, Skin)>> {
+        if let Some(shards) = self.doc.moment.as_ref().and_then(|m| m.shards(id)) {
+            return Ok(Some(shards));
+        }
         let rig = &self.doc.object(id)?.rig;
         if rig.is_empty() {
             return Ok(None);

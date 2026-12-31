@@ -2355,7 +2355,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_000000000000000e: function(arg0) {
-            // Cast intrinsic for `RustStruct { name: "Viewport", unique_crate_identifier: "velune-render-786188179a689ba3" } -> Externref`.
+            // Cast intrinsic for `RustStruct { name: "Viewport", unique_crate_identifier: "velune-render-4facc7781c6029ef" } -> Externref`.
             const ret = Viewport.__wrap(arg0);
             return ret;
         },

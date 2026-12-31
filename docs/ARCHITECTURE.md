@@ -123,12 +123,24 @@ bends the mesh; picking and outlines repeat it on the CPU when somebody clicks. 
 (shapes, places, keys, gravity, not looks). A moment of the document only points to the run and a time; `Pass::world` and `Pass::object` ask it
 first. So pictures, measuring, baking and export need not know about physics, and the resting scene is never touched. `freeze` turns a moment into ordinary objects.
 
-- *Solids* are Rapier's work. Balls stay balls, convex things become hulls, others are split into convex parts once per shape. Groups fall in one piece.
+- *Solids* are Rapier's work. Balls stay balls, convex things become hulls, others are cut into cells whose hulls fit them, and those that are still
+  hollow once more (`convex`; 5 to 40 ms per shape, where the usual decomposition took 60 to 900). Groups fall in one piece.
+- *Breaking* costs nothing until it happens. After each step the hits on brittle things are looked at: the speed at which the surfaces met, weighed by
+  the masses, so what only lies on something never breaks it. Then `sim/shatter.rs` cuts the geometry into the cells around random points, small ones
+  near the hit (12 ms for a vase), and each shard becomes a body. To the renderer they are one mesh whose bones are the shards: sent once, moved by
+  the graphics card, like a character. What hit it flies on with all but the speed that breaking took.
 - *Cloth and liquids* are our own particles (`sim/particles.rs`, position based). Rapier 0.36 has cloth, too, but took 7 to 65 s for 3 s of a
   tablecloth and stretched it to more than twice its length; ours takes one second for five and stays within a few per cent.
 - Particles find walls by the side they came from, so open sheets and thin glass hold water. A particle remembers what is near, takes it along with the
-  wall, and asks again only after it has moved over it or another wall has come close. Steps are as long as the fastest neighbours allow. Eight neighbours
+  wall, and asks again only after it has moved over it or another wall has come close. Who goes further than its nearest wall is away (one in 250)
+  casts a ray, too, so nothing gets out through a corner (`stop`). Eight neighbours
   are computed at once, on processors with AVX2 in one go; both ways give the same bits.
+- Steps are as long as the fastest neighbours allow, but a few drops count only half: they must not make a whole pool take tiny steps. When particles
+  only tremble any more, the liquid comes to rest, and costs nothing until something moves in it.
+- *Cloth and liquids meet* where a particle is close to a triangle (`Cloth::near`): the cloth moves first, the liquid is kept on its side of it and
+  pushes back in the next step, evened out over a few and limited, or cloth a hundred times lighter would tear about. Touched cloth gets wet: heavier,
+  it clings, and lets some water through. How wet travels to the shader in the place of bone weights, so dry cloth pays nothing.
+- *A tap* is a cross-section of its shape that lets out a layer of particles each time the stream has come far enough.
 - A liquid's surface is meshed for each moment on demand, every separate drop on a grid of its own.
 - Results do not depend on the number of cores: each round reads the old values and writes new ones.
 

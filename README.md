@@ -6,7 +6,7 @@
 
 ![A film camera, modeled and rendered in Velune](docs/camera.jpg)
 
-> **Early beta (0.7.1).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
+> **Early beta (0.8.0).** Called FORMA until 0.3.0; `.forma` projects still open. It works and is tested, but expect rough edges, and changes to
 > the file format between versions. Built and tested on Windows only; macOS and Linux have not been compiled yet. The installer is not signed.
 
 ## What it makes
@@ -28,6 +28,10 @@ project is in [`examples`](examples) to open, take apart and change.
 ![A campfire by night: flames, sparks and smoke light a tent, a dog and a person](docs/campfire.webp)
 
 *The fire lights what is around it and the wind takes the smoke. [Video](docs/campfire.mp4)*
+
+![A tap pours on a sheet that sags and drips into a basin, and a ball breaks a flower pot](docs/courtyard.webp)
+
+*The tap, the wet sheet, the basin and the pot work it out among themselves. [Video](docs/courtyard.mp4)*
 
 ![A village with houses, trees, a car, people and animals](docs/village.jpg)
 
@@ -60,6 +64,8 @@ picture of 800 × 600 takes about 0.03 s once the graphics card is warm, and a f
   painting, ready-made motions, a timeline that records what you do. Export as video (MP4) or animated GLB.
 - **Physics without a degree.** Say what a thing is, solid, cloth or liquid (from water to honey), and press play. Everything visible is an
   obstacle by itself. Keep any moment as an ordinary model: drape a cloth, then go on working with it.
+- **Things react.** Pots and windows break where they are hit, and spill what is in them. Taps pour. A sheet catches water, sags, gets dark and heavy, and
+  drips. Explosions throw and break what is near. It takes a second or a few, on a computer from 2015.
 - **Fire, smoke, rain.** Also steam, sparks, explosions, fireworks, snow, dust and confetti. Place one like any object, and change its size, amount, pace and
   colour. Nothing to simulate or wait for: they run at once, follow the timeline, leave a trail behind what moves, and rain keeps out of the house.
 - **Clay.** Pull a shape towards you, push it away, drag, smooth, pinch. Points appear where you work, so any shape will do.
@@ -184,19 +190,23 @@ For 5 seconds of movement, on the same i5-6500 from 2015. It is worked out once 
 
 | | |
 |---|--:|
-| 300 boxes falling on a pile | 0.4 s |
-| 40 rings, each made of convex parts | 1.0 s |
+| 300 boxes falling on a pile | 0.5 s |
+| 40 rings, each made of convex parts | 0.7 s |
+| 20 vases that break | 0.9 s |
 | A tablecloth, 1,100 points | 1.0 s |
-| Water in a tub, about 5,000 particles | 1.1 s |
-| Honey, about 5,000 particles | 2.4 s |
+| Water in a tub, about 5,000 particles | 1.0 s |
+| A tap that fills a tub | 1.3 s |
+| A vase of water that falls and breaks | 2.1 s |
+| Honey, about 5,000 particles | 2.2 s |
+| Water poured on a sheet that sags and drips | 3.6 s |
 
 Drag a label to change its number. Click a mark in the history bar to go back to it.
 
 ## Not there yet
 
-No sound in videos, no inverse kinematics, no UV editing, no STEP. Cloth and liquids do not touch each other, nothing tears or breaks, and a
-liquid is what its shape holds at the start (no taps). Importing a GLB drops its textures and animations.
-Smoke and fire do not flow around things. Animated GLB holds movement and bones, not cloth, liquids, effects, changing colours, light or text (video does).
+No sound in videos, no inverse kinematics, no UV editing, no STEP. Cloth does not tear, shards do not break again,
+and rain does not make things wet. Importing a GLB drops its textures and animations.
+Smoke and fire do not flow around things. Animated GLB holds movement and bones, not cloth, liquids, shards, effects, changing colours, light or text (video does).
 
 How it works and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

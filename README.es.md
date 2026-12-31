@@ -6,7 +6,7 @@
 
 ![Una cámara de fotos modelada y dibujada en Velune](docs/camera.jpg)
 
-> **Beta temprana (0.7.1).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
+> **Beta temprana (0.8.0).** Hasta la 0.3.0 se llamaba FORMA; los proyectos `.forma` se siguen abriendo. Funciona y está probada, pero puede tener
 > fallos, y el formato de los proyectos puede cambiar entre versiones. Solo se ha compilado y probado en Windows. El instalador no está firmado, así
 > que Windows puede mostrar un aviso.
 
@@ -29,6 +29,10 @@ están en [`examples`](examples) para abrirlos, desarmarlos y cambiarlos.
 ![Una fogata de noche: llamas, chispas y humo iluminan una carpa, un perro y una persona](docs/campfire.webp)
 
 *El fuego ilumina lo que tiene cerca y el viento se lleva el humo. [Video](docs/campfire.mp4)*
+
+![Un grifo echa agua sobre una sábana que se hunde y gotea en una pila, y una bola rompe una maceta](docs/courtyard.webp)
+
+*El grifo, la sábana mojada, la pila y la maceta se arreglan entre ellos. [Video](docs/courtyard.mp4)*
 
 ![Un pueblo con casas, árboles, un auto, personas y animales](docs/village.jpg)
 
@@ -57,6 +61,8 @@ En una compu de 2015, calcular la geometría de la cámara toma 0.08 s, la de la
   9 movimientos listos y una línea de tiempo que graba lo que haces.
 - **Física sin complicarse.** Di qué es cada cosa, sólido, tela o líquido (del agua a la miel), y dale a reproducir. Todo lo visible ya es
   un obstáculo. Cualquier momento se puede quedar como modelo normal: deja caer un mantel y sigue trabajando con él.
+- **Las cosas reaccionan.** Macetas y ventanas se rompen donde les pegan y derraman lo que llevan dentro. Los grifos echan agua. Una sábana atrapa el agua, se
+  hunde, se oscurece, pesa más y gotea. Las explosiones lanzan y rompen lo que está cerca. Tarda uno o unos pocos segundos en una compu de 2015.
 - **Fuego, humo, lluvia.** También vapor, chispas, explosiones, fuegos artificiales, nieve, polvo y confeti. Pon uno como cualquier objeto y cambia su tamaño,
   cantidad, ritmo y color. No hay nada que simular ni que esperar: arrancan al instante, siguen la línea de tiempo, dejan estela si se mueven, y la lluvia no entra en la casa.
 - **Plastilina.** Jala una forma hacia ti, empújala, arrástrala, alísala o pellízcala. Los puntos aparecen donde trabajas, así que sirve cualquier forma.
@@ -124,7 +130,7 @@ bolas tardaba 584 ms. Y Blender hace muchísimo que Velune no hace: UV, simulaci
 
 ## Lo que falta
 
-Sonido en los videos, telas y líquidos que se toquen entre sí, cosas que se rompan, humo que rodee los objetos, pies que se peguen solos al suelo, edición de UV y STEP. Al importar un GLB se pierden sus texturas y animaciones.
+Sonido en los videos, telas que se rasguen, lluvia que moje, humo que rodee los objetos, pies que se peguen solos al suelo, edición de UV y STEP. Al importar un GLB se pierden sus texturas y animaciones.
 
 Licencia: [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE), la que prefieras. Velune no tiene relación con la Blender Foundation ni con los autores de Sculta.
 

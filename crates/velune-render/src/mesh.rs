@@ -8,6 +8,8 @@ const MAGIC: u32 = 0x344D_5246;
 const NARROW: u32 = 1;
 /// Nobody asks for faces and original vertices: a liquid, which is another mesh in every frame.
 const BARE: u32 = 2;
+/// The weights are no bones: the second says how wet cloth is.
+const DAMP: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -62,6 +64,8 @@ pub struct MeshData {
     pub edges: Vec<[u32; 2]>,
     /// Bones and their shares (of 255) for each vertex; empty without a rig.
     pub skin: Vec<[[u8; 4]; 2]>,
+    /// `skin` says how wet each vertex is, instead: the share of the second bone.
+    pub damp: bool,
 }
 
 impl MeshData {
@@ -91,6 +95,7 @@ impl MeshData {
             source: bytemuck::pod_collect_to_vec(s),
             edges: bytemuck::pod_collect_to_vec(e),
             skin: bytemuck::pod_collect_to_vec(skin),
+            damp: flags & DAMP as u64 != 0,
         };
         ensure!(mesh.indices.iter().chain(mesh.edges.as_flattened()).all(|&i| (i as u64) < nv), "mesh: index out of range");
         ensure!(
@@ -113,7 +118,7 @@ impl MeshData {
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let lengths = [self.vertices.len(), self.indices.len(), self.groups.len(), self.edges.len()].map(|n| n as u32);
-        let head = [[MAGIC].as_slice(), &lengths, &[if self.faces.is_empty() { BARE } else { 0 }]].concat();
+        let head = [[MAGIC].as_slice(), &lengths, &[if self.faces.is_empty() { BARE } else { 0 } | if self.damp { DAMP } else { 0 }]].concat();
         [
             bytemuck::cast_slice(&head),
             bytemuck::cast_slice(&self.vertices),

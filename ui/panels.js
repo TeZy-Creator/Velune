@@ -242,24 +242,27 @@ function inspector() {
 export const BODIES = [["fixed", "None", "It stays, or follows its keys, and others bump into it"], ["solid", "Solid", "It falls, rolls and piles up"], ["cloth", "Cloth", "It hangs, folds and blows in the wind"],
   ["liquid", "Liquid", "It flows; from water to paste"], ["ghost", "Ghost", "Nothing touches it"]];
 const HOLDS = [["", "Nothing"], ["top", "Top edge"], ["left", "Left edge"], ["right", "Right edge"], ["front", "Front edge"], ["back", "Back edge"], ["corners", "Corners"]];
+/** What it takes to break a thing: metres of fall. */
+const BREAKS = [["", "Never"], ["0.2", "Like glass"], ["0.5", "Like a pot"], ["3", "Like a brick"]];
 export const physicsTime = { play() {}, freeze() {} };
 function physics(id, o) {
-  const p = { body: "fixed", start: 0, density: 0.6, bounce: 0.2, friction: 0.5, velocity: [0, 0, 0], spin: [0, 0, 0], stiffness: 0.3, viscosity: 0, detail: 1, ...o.physics };
+  const p = { body: "fixed", start: 0, density: 0.6, bounce: 0.2, friction: 0.5, velocity: [0, 0, 0], spin: [0, 0, 0], stiffness: 0.3, viscosity: 0, pour: 0, detail: 1, ...o.physics };
   const ids = S.objects.filter((k) => ["mesh", "group"].includes(object(k).kind)), panel = $("#right");
   const command = (set) => ({ cmd: "physics", ids, set }), set = (x) => act(command(x), "Physics");
   const range = (label, k, max, tip, min = 0) => { const i = h("input", { type: "range", min, max, step: (max - min) / 100, value: p[k] }); return [h("label", { title: tip }, label), live(panel, "Physics", i, () => command({ [k]: +i.value }), refresh)]; };
   const num = (label, k, tip) => [h("label", { title: tip }, label), number(p[k], (v) => typeof v === "number" && set({ [k]: v }), { key: `p.${k}` })];
   const three = (label, k, tip) => [h("label", { title: tip }, label), vector(p[k], (v) => set({ [k]: v }), `p.${k}`)];
-  const pick = (label, all, now, use) => [h("label", {}, label), h("select", { onchange: (e) => use(e.target.value) }, all.map(([v, n, tip]) => h("option", { value: v, selected: v === now, title: tip ?? "" }, n)))];
-  const acts = ["solid", "cloth", "liquid"].includes(p.body), held = typeof p.pin === "string" ? p.pin : p.pin ? "part" : "";
+  const pick = (label, all, now, use, tip = "") => [h("label", { title: tip }, label), h("select", { onchange: (e) => use(e.target.value) }, all.map(([v, n, tip]) => h("option", { value: v, selected: v === now, title: tip ?? "" }, n)))];
+  const breaks = p.breaks ? String(p.breaks) : "", acts = ["solid", "cloth", "liquid"].includes(p.body), held = typeof p.pin === "string" ? p.pin : p.pin ? "part" : "";
   return h("section", {}, h("h2", {}, "Physics"), h("div.fields", {},
     pick("Behaves as", BODIES.filter(([b]) => o.kind === "mesh" || ["fixed", "solid"].includes(b)), p.body, (body) => set({ body })),
     p.body === "solid" && [num("Weight", "density", "Compared with water: wood 0.6, stone 2.5, steel 7.8"), range("Bounce", "bounce", 1, "0 lands dead, 0.9 is a rubber ball"), three("Speed", "velocity", "Metres per second when it lets go"), three("Spin", "spin", "Degrees per second when it lets go")],
+    ["fixed", "solid"].includes(p.body) && pick("Breaks", [...BREAKS, ...(BREAKS.some(([b]) => b === breaks) ? [] : [[breaks, t`After ${breaks} m`]])], breaks, (b) => set({ body: p.body, breaks: +b || null }), "When it falls from high enough, or something hits it as hard"),
     p.body === "cloth" && [pick("Held at", [...HOLDS, ...(held === "part" ? [["part", "A chosen part"]] : [])], held, (pin) => set({ pin: pin || null })), range("Stiffness", "stiffness", 1, "0 silk, 0.3 cotton, 1 leather")],
-    p.body === "liquid" && range("Thickness", "viscosity", 1, "0 water, 0.2 oil, 0.6 honey, 1 paste"),
+    p.body === "liquid" && [range("Thickness", "viscosity", 1, "0 water, 0.2 oil, 0.6 honey, 1 paste"), num("Pours for", "pour", "Seconds that it keeps coming out of its shape, like a tap; 0: it is there once"), three("Speed", "velocity", "Metres per second when it lets go")],
     !["liquid", "ghost"].includes(p.body) && range("Friction", "friction", 1, "0 ice, 1 rubber"),
-    ["cloth", "liquid"].includes(p.body) && range("Detail", "detail", 3, "More looks finer and takes longer", 0.3),
-    acts && [num("Starts at", "start", "Second at which it lets go"),
+    (["cloth", "liquid"].includes(p.body) || breaks) && range("Detail", "detail", 3, "More looks finer and takes longer", 0.3),
+    (acts || breaks) && [acts && num("Starts at", "start", "Second at which it lets go"),
       h("div.wide.actions", {}, h("button", { title: "From the beginning", onclick: () => physicsTime.play() }, "Play"),
         h("button", { disabled: S.time === null, title: S.time === null ? "Go to a time of the timeline first" : "Make it an ordinary object as it is at this time", onclick: () => physicsTime.freeze(ids.filter((k) => object(k).physics)) }, "Keep as it is now"))]));
 }

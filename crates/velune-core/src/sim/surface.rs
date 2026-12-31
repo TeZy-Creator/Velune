@@ -31,11 +31,13 @@ fn islands(x: &[Vec3], size: f32) -> Vec<Vec<Vec3>> {
 pub fn surface(x: &[Vec3], gap: f32, attr: &Arc<Attr>) -> Result<Mesh> {
     let reach = gap * 2.0;
     let mut out = Mesh::default();
-    for own in islands(x, reach * 1.2) {
+    // A splash is mostly single drops, and those are balls.
+    let (drops, bodies): (Vec<_>, Vec<_>) = islands(x, reach * 1.2).into_iter().partition(|own| own.len() == 1);
+    for own in bodies {
         let (lo, hi) = own.iter().fold((own[0], own[0]), |(a, b), &p| (a.min(p), b.max(p)));
         let (lo, hi) = (lo - reach * 1.2, hi + reach * 1.2);
-        // A single drop needs few cells to look round; a splash all over the place gets bigger ones instead of a huge grid.
-        let cell = (gap * 0.72).max(((hi - lo).element_product() / 4e6).cbrt());
+        // A splash all over the place gets bigger cells instead of a huge grid.
+        let cell = (gap * 0.85).max(((hi - lo).element_product() / 4e6).cbrt());
         let n = ((hi - lo) / cell).ceil().as_uvec3().to_array().map(|n| n as usize);
         let w = [n[0] + 1, n[1] + 1, n[2] + 1];
         // Distance to the weighted middle of the particles nearby (Zhu and Bridson).
@@ -67,10 +69,17 @@ pub fn surface(x: &[Vec3], gap: f32, attr: &Arc<Attr>) -> Result<Mesh> {
         }).collect();
         out.append(&geom::surface_nets(&field, lo.as_dvec3(), cell as f64, n, attr, |p: DVec3, _, _| p)?);
     }
-    if out.faces.is_empty() {
-        return Ok(out);
+    if !out.faces.is_empty() {
+        out = geom::run(&Op::Smooth { select: Default::default(), iterations: 3, strength: 0.6 }, "", &[Arc::new(out)])?;
     }
-    geom::run(&Op::Smooth { select: Default::default(), iterations: 3, strength: 0.6 }, "", &[Arc::new(out)])
+    let mut ball = geom::run(&Op::Sphere { radius: gap as f64 * 0.6, segments: 8, rings: 6 }, "", &[])?;
+    ball.faces.iter_mut().for_each(|f| f.attr = attr.clone());
+    for drop in drops {
+        let from = out.pos.len();
+        out.append(&ball);
+        out.pos[from..].iter_mut().for_each(|p| *p += drop[0].as_dvec3());
+    }
+    Ok(out)
 }
 
 /// Points inside a closed mesh, `gap` apart.

@@ -816,7 +816,11 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
             for id in &ids {
                 let mut v = serde_json::to_value(doc.object(id)?.physics.clone().unwrap_or_default())?;
                 merge(v.as_object_mut().unwrap(), set.clone());
-                let p: Physics = serde_json::from_value(v).with_context(|| format!("physics of '{id}'"))?;
+                let mut p: Physics = serde_json::from_value(v).with_context(|| format!("physics of '{id}'"))?;
+                // To make something fixed ends its physics, unless it shall break from now on.
+                if p.body == Body::Fixed && set.contains_key("body") && !set.contains_key("breaks") {
+                    p.breaks = None;
+                }
                 if p.body == Body::Liquid && doc.object(id)?.material.is_none() {
                     stock(doc, Some("water"));
                     doc.object_mut(id)?.material = Some("water".into());
@@ -834,6 +838,17 @@ pub fn apply(doc: &mut Document, ev: &Evaluator, cmd: Command) -> Result<()> {
     Ok(())
 }
 
+/// Makes geometry in world space the shape of an object, which stays in its group.
+fn store(doc: &mut Document, ev: &Evaluator, id: &str, mut mesh: Mesh) -> Result<()> {
+    mesh.transform(&base(&ev.pass(doc)?, &doc.object(id)?.parent)?.inverse());
+    let op = json!({"op": "stored", "mesh": ev.put(mesh)});
+    let n = make_node(op.as_object().unwrap().clone(), &[], None)?;
+    let o = doc.object_mut(id)?;
+    (o.attach, o.transform) = (None, Transform::default());
+    o.kind = Kind::Mesh { output: n.id.clone(), nodes: vec![n] };
+    Ok(())
+}
+
 fn freeze(doc: &mut Document, ev: &Evaluator, ids: &[String], t: f64) -> Result<()> {
     if !(0.0..=3600.0).contains(&t) {
         bail!("t must be between 0 and 3600 seconds");
@@ -844,6 +859,16 @@ fn freeze(doc: &mut Document, ev: &Evaluator, ids: &[String], t: f64) -> Result<
         let body = doc.object(id)?.physics.as_ref().filter(|p| p.acts()).with_context(|| format!("physics does not move '{id}'"))?.body;
         // Tracks of its place would pull it back at once.
         doc.timeline.tracks.retain(|k, _| anim::owner(k) != Some(id) || k.contains('/'));
+        // What is broken stays where its shards lie, each object with its own.
+        let broken: Vec<String> = doc.subtree(id).into_iter().filter(|k| then.moment.as_ref().is_some_and(|m| m.shards(k).is_some())).collect();
+        if !broken.is_empty() {
+            for k in &broken {
+                let shape = Mesh { pos: now.posed(k)?, faces: now.object(k)?.1.faces.clone(), clean: false };
+                store(doc, ev, k, shape)?;
+            }
+            doc.object_mut(id)?.physics = None;
+            continue;
+        }
         // Parts inside a solid that were attached to each other were stuck to it.
         let stuck = |k: &String| k != id && body == Body::Solid && doc.objects[k].attach.is_some();
         for k in doc.subtree(id).into_iter().filter(stuck).collect::<Vec<_>>() {
@@ -855,16 +880,13 @@ fn freeze(doc: &mut Document, ev: &Evaluator, ids: &[String], t: f64) -> Result<
         let (world, parent) = (now.world(id)?, base(&ev.pass(doc)?, &doc.object(id)?.parent)?);
         let o = doc.object_mut(id)?;
         (o.attach, o.physics) = (None, None);
-        if body == Body::Solid {
+        if !matches!(body, Body::Cloth | Body::Liquid) {
             set_world(o, parent.inverse() * world);
             continue;
         }
         let mut mesh: Mesh = (*now.object(id)?.1).clone();
-        o.transform = Transform::default();
-        mesh.transform(&(parent.inverse() * world));
-        let op = json!({"op": "stored", "mesh": ev.put(mesh)});
-        let n = make_node(op.as_object().unwrap().clone(), &[], None)?;
-        o.kind = Kind::Mesh { output: n.id.clone(), nodes: vec![n] };
+        mesh.transform(&world);
+        store(doc, ev, id, mesh)?;
     }
     anim::prune(doc);
     Ok(())

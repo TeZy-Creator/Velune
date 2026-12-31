@@ -486,7 +486,7 @@ fn animate(
     let moving = anim::moving_shapes(pass.doc);
     let shapes: Vec<_> = line.tracks.keys().filter(|k| k.contains('/')).filter_map(|k| anim::owner(k))
         .chain(pass.doc.objects.iter().filter(|(_, o)| o.physics.as_ref().is_some_and(|p| p.acts())).map(|(k, _)| k.as_str())).collect();
-    if let Some(id) = shapes.iter().find(|id| moving.contains(**id)) {
+    if let Some(id) = shapes.iter().find(|id| pass.doc.subtree(id).iter().any(|k| moving.contains(k))) {
         notes.push(format!("'{id}' changes its geometry over time, which GLB cannot hold; it stays as it is at rest"));
     }
     Ok(if channels.is_empty() { vec![] } else { vec![json!({"name": "Animation", "channels": channels, "samplers": samplers})] })

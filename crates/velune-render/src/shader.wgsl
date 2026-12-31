@@ -38,6 +38,7 @@ struct Object {
 const MIRRORED = 1u;
 const NO_BACK_TINT = 2u;
 const WIRE = 4u;
+const DAMP = 8u;
 const PI = 3.14159265;
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -118,7 +119,11 @@ struct Bent {
     @location(2) local: vec3f,
     @location(3) r0: vec3f,
     @location(4) r1: vec3f,
+    @location(5) damp: f32,
 }
+
+// Wet cloth: darker, richer in colour, and it shines.
+var<private> damp: f32 = 0.0;
 
 fn bone_row(i: u32, joints: vec4u, w: vec4f) -> vec4f {
     let j = joints * 3u + i;
@@ -137,6 +142,7 @@ fn bone_row(i: u32, joints: vec4u, w: vec4f) -> vec4f {
     out.local = pos * o.scale.xyz;
     out.r0 = normalize(r0.xyz / o.scale.xyz);
     out.r1 = normalize(r1.xyz / o.scale.xyz);
+    out.damp = select(0.0, weights.y, (u32(o.params.z) & DAMP) != 0u);
     return out;
 }
 
@@ -272,6 +278,7 @@ fn ggx(ndl: f32, ndv: f32, ndh: f32, a2: f32) -> f32 {
     return surface(in.clip, in.world, in.normal, in.local, front_facing, false, vec3f(0.0), vec3f(0.0));
 }
 @fragment fn fs_surface_skin(in: Bent, @builtin(front_facing) front_facing: bool) -> @location(0) vec4f {
+    damp = in.damp;
     return surface(in.clip, in.world, in.normal, in.local, front_facing, true, in.r0, in.r1);
 }
 
@@ -304,6 +311,8 @@ fn shade(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: b
         rough += m.rough;
         local_n = m.normal;
     }
+    albedo *= mix(vec3f(1.0), 0.3 + 0.35 * albedo, damp);
+    rough = mix(rough, min(rough, 0.42), damp);
     var n = vec3f(0.0);
     if bent { n = turned(local_n, r0, r1); } else { n = unbent(local_n); }
     if !front { n = -n; }
@@ -455,6 +464,7 @@ fn water(clip: vec4f, world: vec3f, s: Lit) -> vec4f {
     return low(in.clip, in.world, in.normal, in.local, front_facing, false, vec3f(0.0), vec3f(0.0));
 }
 @fragment fn fs_low_skin(in: Bent, @builtin(front_facing) front_facing: bool) -> @location(0) vec4f {
+    damp = in.damp;
     return low(in.clip, in.world, in.normal, in.local, front_facing, true, in.r0, in.r1);
 }
 
@@ -470,6 +480,8 @@ fn low(clip: vec4f, world: vec3f, normal: vec3f, local: vec3f, front_facing: boo
         rough += m.rough;
         local_n = m.normal;
     }
+    albedo *= mix(vec3f(1.0), 0.3 + 0.35 * albedo, damp);
+    rough = mix(rough, min(rough, 0.42), damp);
     var n = vec3f(0.0);
     if bent { n = turned(local_n, r0, r1); } else { n = unbent(local_n); }
     if !front { n = -n; }

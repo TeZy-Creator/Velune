@@ -823,7 +823,9 @@ pub fn moving_shapes(doc: &Document) -> HashSet<String> {
         {
             out.insert(id.clone());
         }
-        if physics(o).is_some_and(|b| b != crate::sim::Body::Solid) {
+        if o.physics.as_ref().is_some_and(|p| p.brittle()) {
+            out.extend(doc.subtree(id).into_iter().filter(|k| matches!(doc.objects[k].kind, Kind::Mesh { .. })));
+        } else if physics(o).is_some_and(|b| b != crate::sim::Body::Solid) {
             out.insert(id.clone());
         }
     }

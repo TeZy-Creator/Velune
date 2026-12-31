@@ -41,7 +41,7 @@ fn part(pass: &Pass, id: &str) -> Result<Part> {
     let mesh = &object.1;
     let points = pass.posed(id)?;
     let bent;
-    let (normals, turn) = if pass.doc.object(id)?.rig.is_empty() {
+    let (normals, turn) = if !pass.bends(id)? {
         (corner_normals(mesh, 35.0), world.matrix3.inverse().transpose())
     } else {
         bent = Mesh { pos: points.clone(), faces: mesh.faces.clone(), clean: false };

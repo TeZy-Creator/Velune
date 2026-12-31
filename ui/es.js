@@ -69,6 +69,10 @@ export default {
   "Top edge": "Borde de arriba", "Left edge": "Borde izquierdo", "Right edge": "Borde derecho", "Front edge": "Borde de delante", "Back edge": "Borde de atrás", "Corners": "Las esquinas", "A chosen part": "Una parte elegida",
   "Stiffness": "Rigidez", "0 silk, 0.3 cotton, 1 leather": "0 seda, 0.3 algodón, 1 cuero", "Thickness": "Espesor", "0 water, 0.2 oil, 0.6 honey, 1 paste": "0 agua, 0.2 aceite, 0.6 miel, 1 pasta", "Friction": "Fricción", "0 ice, 1 rubber": "0 hielo, 1 goma",
   "Detail": "Detalle", "More looks finer and takes longer": "Más se ve mejor y tarda más", "Starts at": "Empieza en", "Second at which it lets go": "Segundo en que se suelta", "Play": "Reproducir", "From the beginning": "Desde el principio",
+  "Physics: breaks when it falls": "Física: se rompe al caer", "Into shards, on the ground or when something hits it": "En pedazos, contra el suelo o cuando algo lo golpea",
+  "Breaks": "Se rompe", "Never": "Nunca", "Like glass": "Como vidrio", "Like a pot": "Como una maceta", "Like a brick": "Como un ladrillo", "After {} m": "Desde {} m",
+  "When it falls from high enough, or something hits it as hard": "Si cae desde bastante alto, o algo lo golpea con esa fuerza", "Pours for": "Sale durante",
+  "Seconds that it keeps coming out of its shape, like a tap; 0: it is there once": "Segundos que sigue saliendo de su forma, como un grifo; 0: está ahí una sola vez",
   "Keep as it is now": "Dejar como está ahora", "Go to a time of the timeline first": "Primero ve a un momento de la línea de tiempo", "Make it an ordinary object as it is at this time": "Lo convierte en un objeto normal, tal como está en este momento",
   // timeline
   "Stop (P)": "Parar (P)", "Play (P)": "Reproducir (P)", "Record where the selection is now (K)": "Grabar dónde está ahora la selección (K)", "Set key": "Poner clave", "Ready-made movements for the selection": "Movimientos listos para la selección",
@@ -81,7 +85,7 @@ export default {
   // effects
   "Effects": "Efectos", "Effect": "Efecto", "effect": "efecto", "Fire": "Fuego", "Smoke": "Humo", "Steam": "Vapor", "Explosion": "Explosión", "Sparks": "Chispas", "Fireworks": "Fuegos artificiales", "Rain": "Lluvia",
   "Dust": "Polvo", "Confetti": "Confeti", "Pace": "Ritmo", "Width, depth and height in metres": "Ancho, fondo y alto en metros", "Natural colour": "Color natural", "Lasts": "Dura", "Seconds; 0: for ever": "Segundos; 0: siempre",
-  "Second of the timeline at which it begins; 0: it is going already": "Segundo de la línea de tiempo en que empieza; 0: ya está en marcha", "Campfire by night": "Fogata de noche",
+  "Second of the timeline at which it begins; 0: it is going already": "Segundo de la línea de tiempo en que empieza; 0: ya está en marcha", "Campfire by night": "Fogata de noche", "Courtyard with a tap": "Patio con grifo",
   "Furniture": "Muebles", "Things": "Cosas", "Nature": "Naturaleza", "Outdoors": "Exterior", "Characters": "Personajes", "Café": "Café", "Living room": "Sala", "Breakfast, with honey": "Desayuno con miel", "Village from the library": "Pueblo hecho con la biblioteca",
   "Walker": "Caminante", "Lighthouse": "Faro", "Gears": "Engranajes", "Water tank": "Tanque de agua",
   // light presets

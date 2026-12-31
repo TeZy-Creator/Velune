@@ -74,7 +74,7 @@ fn main() {
         let mut s = Session::default();
         call(&mut s, &human, "apply", add);
         let mesh = s.pass().unwrap().object("x").unwrap().1;
-        let shown = best(3, || drop(inspect::render_bytes(&mesh, None, false)));
+        let shown = best(3, || drop(inspect::render_bytes(&mesh, None, false, false)));
         let checked = best(2, || drop(inspect::mesh_issues(&mesh)));
         let bots = best(3, || drop(call(&mut Session::default(), &bot, "apply", json!({"commands": [{"cmd": "add_object", "id": "x", "nodes": nodes}]}))));
         row(name, ms, format!("{faces} faces; with the answer for an agent {bots:.1} ms; for the screen {shown:.1} ms; checks for agents {checked:.1} ms"));

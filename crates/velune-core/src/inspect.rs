@@ -52,7 +52,7 @@ pub fn world_bounds(pass: &Pass, id: &str) -> Result<Option<(DVec3, DVec3)>> {
 }
 
 fn bounds(pass: &Pass, id: &str) -> Result<Option<(DVec3, DVec3)>> {
-    if pass.doc.object(id)?.rig.is_empty() {
+    if !pass.bends(id)? {
         return pass.extent(id, pass.world(id)?);
     }
     Ok(pass.posed(id)?.into_iter().map(|p| (p, p)).reduce(join))
@@ -137,6 +137,9 @@ pub fn brief(pass: &Pass, id: &str) -> Result<Value> {
     v.insert("kind".into(), json!(kind));
     if let Some(p) = &o.physics {
         v.insert("physics".into(), crate::session::changes(p));
+    }
+    if let Some(moment) = &pass.doc.moment && let Some(shards) = moment.bones(id) {
+        v.insert("broken_into".into(), json!(shards.len()));
     }
     if let Some(p) = &o.parent {
         v.insert("parent".into(), json!(p));
@@ -346,7 +349,7 @@ struct Part {
 
 fn part(pass: &Pass, id: &str) -> Result<Option<Part>> {
     let mesh = pass.object(id)?.1;
-    let pos = if pass.doc.object(id)?.rig.is_empty() {
+    let pos = if !pass.bends(id)? {
         let w: DAffine3 = pass.world(id)?;
         mesh.pos.iter().map(|p| w.transform_point3(*p)).collect()
     } else {
@@ -500,7 +503,7 @@ pub fn overlap(pass: &Pass, a: &str, b: &str) -> Result<Value> {
     }
     let solid = |p: &Part, id: &str| -> Result<_> {
         let mut m = Mesh { pos: p.pos.clone(), faces: p.mesh.faces.clone(), clean: false };
-        if pass.doc.object(id)?.rig.is_empty() && pass.world(id)?.matrix3.determinant() < 0.0 {
+        if !pass.bends(id)? && pass.world(id)?.matrix3.determinant() < 0.0 {
             m.flip();
         }
         geom::to_manifold(&m)
@@ -568,7 +571,7 @@ fn pack_normal(n: DVec3) -> [i16; 2] {
 }
 
 /// Binary layout documented in docs/ARCHITECTURE.md; read by velune-render.
-pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>, wet: bool) -> Vec<u8> {
+pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>, wet: bool, damp: bool) -> Vec<u8> {
     const NONE: u32 = u32::MAX;
     let slots = slots(m);
     let normals = corner_normals(m, if wet { 180.0 } else { 35.0 });
@@ -617,7 +620,7 @@ pub fn render_bytes(m: &Mesh, skin: Option<&[crate::rig::Weight]>, wet: bool) ->
     // Two bytes are enough for the corners of most meshes; padded to an even number of them.
     let narrow = verts.len() <= 65536;
     let short: Vec<u16> = if narrow { by_slot.iter().flat_map(|s| &s.0).map(|&i| i as u16).chain((tris.len() % 2 == 1).then_some(0)).collect() } else { vec![] };
-    let flags = narrow as u32 | (wet as u32) << 1;
+    let flags = narrow as u32 | (wet as u32) << 1 | (damp as u32) << 2;
     let header = [0x344D5246, verts.len() as u32, tris.len() as u32 * 3, slots.len() as u32, edges.len() as u32, flags];
     let mut parts: Vec<&[u8]> = vec![bytemuck::cast_slice(&header), bytemuck::cast_slice(&verts)];
     if narrow {

@@ -226,7 +226,8 @@ if apply says something changed, call scene and adapt. For attractive results re
 
 Moving: {"cmd":"motion","ids":["fan"],"motion":"spin"} (spin float swing pulse pop drop slide type orbit), or keys on any value:
 {"cmd":"animate","target":"lid.rotation.x","keys":[[0,0],[1,-70],[2,-70],[2.6,0,"bounce"]]}. Before a character, a machine or a film read guide topic animation.
-Physics: {"cmd":"physics","ids":["ball"],"set":{"body":"solid"}} (solid cloth liquid), then render with "times". Guide topic physics.
+Physics: {"cmd":"physics","ids":["ball"],"set":{"body":"solid"}} (solid cloth liquid; "breaks":0.3 shatters it,
+"pour":5 makes a tap), then render with "times". Guide topic physics.
 Effects: {"cmd":"add_piece","piece":"campfire"}, or fire smoke steam explosion sparks fireworks rain snow dust confetti; also as kind "effect". Guide topic effects.
 Clay: {"op":"sculpt","strokes":[{"brush":"grab","center":[0,0,1],"radius":0.4,"offset":[0,0,0.2],"detail":0.06}]} pulls any shape, however coarse.
 "##;
@@ -239,14 +240,19 @@ Give things a body and look at later times; every visible mesh is an obstacle by
 Then render with "times":[0,0.5,1,2,4]. inspect and measure take "time", too. The timeline becomes 5 s long; set_timeline changes that.
 
 - solid: balls, crates, furniture. A group falls in one piece with everything in it. Keep them a little apart at the start: things that overlap burst apart.
+- breaks: metres of fall that shatter it, or a hit as hard: {"body":"solid","breaks":0.3} for a glass or a mug, 3 for a brick. Give density, too (glass 2.5).
+  With "body":"fixed" it stays until something hits it: a window, a wall. Closed solids and groups of them. detail 2 makes more shards. What is in it spills.
+- An effect of kind explosion throws, and breaks, what is around it, as far as its size.
 - cloth: a plane is enough, it gets its folds by itself. Tablecloth: a plane above the table. Flag: a plane turned upright, pin left, and set_environment wind.
   Clothes: a tube or shell around a body without touching it. They follow a character bent by joints.
 - liquid: starts as the shape of the object: a cylinder inside a glass, a box in a tub, a tall thin cylinder of honey above bread. Glass and tub
   need a real hollow (boolean or revolve). Use the materials water, honey, oil, milk, lava. Solids below density 1 float in it.
+- pour makes the shape of a liquid a tap: {"body":"liquid","pour":5,"velocity":[0,0,-1.5]} on a small cylinder at the end of a pipe or hose. It follows its keys.
+- Liquids and cloth meet: a sheet held by its corners catches water, sags, gets dark and heavy, and drips. Leather (stiffness 1) stays dry and holds it.
 - start lets something go later; until then it stays or follows its keys and takes that speed along: a thrown ball, a trap door.
 - Keys move obstacles: tilt a jug (parent the liquid to nothing), swing a bat, turn a mixer.
 - freeze keeps a moment as ordinary objects: drape a cloth, freeze it, delete nothing else. The way to natural folds and piles in still pictures.
-- A run is worked out once, in a second or a few; liquids take longest. detail 0.5 for a quick look. Cloth and liquids do not touch each other.
+- A run is worked out once, in a second or a few; liquids take longest. detail 0.5 for a quick look.
 
 "##;
 

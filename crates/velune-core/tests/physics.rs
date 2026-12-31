@@ -104,6 +104,20 @@ fn water_stays_in_its_glass_and_keeps_its_volume() {
 }
 
 #[test]
+fn falling_water_does_not_pass_through_thin_glass() {
+    let mut s = Session::default();
+    apply(&mut s, json!([
+        {"cmd": "add_object", "id": "glass", "nodes": [{"op": "revolve", "points": [[0, 0], [0.05, 0], [0.06, 0.15], [0.059, 0.15], [0.049, 0.001], [0, 0.001]], "segments": 48}]},
+        {"cmd": "add_object", "id": "water", "nodes": [{"op": "cylinder", "radius": 0.03, "height": 0.1}], "position": [0, 0, 0.3]},
+        {"cmd": "physics", "ids": ["water"], "set": {"body": "liquid", "detail": 0.5}},
+        {"cmd": "set_timeline", "duration": 0.5},
+    ]));
+    // Before anything can splash over the rim.
+    let (lo, hi) = bounds(&s, "water", 0.3);
+    assert!(lo.z < 0.01 && lo.x > -0.06 && hi.x < 0.06 && hi.z < 0.15, "{lo} {hi}");
+}
+
+#[test]
 fn honey_is_slower_than_water_and_wood_floats() {
     let mut s = Session::default();
     let drop = |id: &str, x: f64, thick: f64| json!([
@@ -146,11 +160,15 @@ fn runs_repeat_exactly_and_can_be_frozen() {
                 {"cmd": "physics", "ids": ["b{i}"], "set": {"body": "solid", "start": "=i*0.01"}}]},
             {"cmd": "add_object", "id": "sheet", "nodes": [{"op": "plane", "size": [1, 1]}], "position": [0, 0, 3.5]},
             {"cmd": "physics", "ids": ["sheet"], "set": {"body": "cloth", "detail": 0.5}},
+            {"cmd": "add_object", "id": "pot", "nodes": [vase()], "position": [2, 0, 1]},
+            {"cmd": "add_object", "id": "milk", "nodes": [{"op": "cylinder", "radius": 0.04, "height": 0.08}], "position": [2, 0, 1.06]},
+            {"cmd": "physics", "ids": ["pot"], "set": {"body": "solid", "breaks": 0.3}},
+            {"cmd": "physics", "ids": ["milk"], "set": {"body": "liquid", "detail": 0.2}},
         ]));
         s
     };
     let (mut a, b) = (make(), make());
-    for id in ["b11", "sheet"] {
+    for id in ["b11", "sheet", "pot", "milk"] {
         assert_eq!(bounds(&a, id, 4.0), bounds(&b, id, 4.0));
     }
     let (box_then, sheet_then) = (bounds(&a, "b11", 4.0), bounds(&a, "sheet", 4.0));
@@ -178,4 +196,152 @@ fn impossible_physics_is_refused_at_once() {
         let e = s.call(&Actor::Human, "apply", json!({"commands": [{"cmd": "physics", "ids": [id], "set": set}]})).unwrap_err();
         assert!(format!("{e:#}").contains(says), "{e:#}");
     }
+}
+
+const VASE: &str = r#"{"op":"revolve","points":[[0,0],[0.05,0],[0.08,0.1],[0.05,0.18],[0.045,0.18],[0.074,0.1],[0.045,0.008],[0,0.008]],"segments":48}"#;
+
+fn vase() -> Value {
+    serde_json::from_str(VASE).unwrap()
+}
+
+/// Number of shards at a time; none while it is whole.
+fn shards(s: &Session, id: &str, t: f64) -> usize {
+    let now = anim::at(s.doc(), s.evaluator(), t).unwrap();
+    s.evaluator().pass(&now).unwrap().bones(id).unwrap().len()
+}
+
+#[test]
+fn pots_break_when_they_fall_far_enough() {
+    let mut s = Session::default();
+    apply(&mut s, json!([
+        {"cmd": "add_object", "id": "high", "nodes": [vase()], "position": [0, 0, 1]},
+        {"cmd": "add_object", "id": "low", "nodes": [vase()], "position": [2, 0, 0.1]},
+        {"cmd": "add_object", "id": "cup", "kind": "group", "position": [4, 0, 1]},
+        {"cmd": "add_object", "id": "bowl", "parent": "cup", "nodes": [vase()]},
+        {"cmd": "add_object", "id": "handle", "parent": "cup", "nodes": [{"op": "torus", "radius": 0.03, "tube": 0.006}], "position": [0.09, 0, 0.1], "rotation": [90, 0, 0]},
+        {"cmd": "physics", "ids": ["high", "low", "cup"], "set": {"body": "solid", "density": 2.4, "breaks": 0.4}},
+        {"cmd": "set_timeline", "duration": 3},
+    ]));
+    assert_eq!((shards(&s, "high", 0.3), shards(&s, "low", 3.0)), (0, 0));
+    assert!((10..=63).contains(&shards(&s, "high", 1.0)) && shards(&s, "bowl", 1.0) > 9 && shards(&s, "handle", 1.0) > 9);
+    // They lie around on the ground, and nothing got lost.
+    let (lo, hi) = bounds(&s, "high", 3.0);
+    assert!(lo.z > -0.01 && hi.z < 0.15 && hi.x - lo.x > 0.25 && (hi - lo).max_element() < 4.0, "{lo} {hi}");
+    assert!((volume(&s, "high", 3.0) / volume(&s, "high", 0.0) - 1.0).abs() < 0.01);
+    // Kept as it is, it is an ordinary mesh in the same place.
+    apply(&mut s, json!([{"cmd": "freeze", "ids": ["high", "cup"], "t": 3}]));
+    let rest = inspect::world_bounds(&s.pass().unwrap(), "high").unwrap().unwrap();
+    assert!(rest.0.distance(lo) < 1e-3 && rest.1.distance(hi) < 1e-3, "{rest:?}");
+    assert!(inspect::world_bounds(&s.pass().unwrap(), "cup").unwrap().unwrap().0.z.abs() < 0.01);
+}
+
+#[test]
+fn a_ball_goes_through_a_window_and_a_hammer_breaks_one() {
+    let mut s = Session::default();
+    let window = |id: &str, x: f64| json!({"cmd": "add_object", "id": id, "nodes": [{"op": "box", "size": [1, 0.006, 1]}], "position": [x, 0, 1]});
+    apply(&mut s, json!([
+        window("glass", 0.0), window("other", 5.0), window("calm", 10.0),
+        {"cmd": "add_object", "id": "ball", "nodes": [{"op": "sphere", "radius": 0.08}], "position": [0, -1, 1]},
+        {"cmd": "add_object", "id": "hammer", "nodes": [{"op": "box", "size": [0.1, 0.2, 0.1]}], "position": [5, -1, 1]},
+        {"cmd": "animate", "target": "hammer.position.y", "keys": [[0.5, -1], [0.8, 0.5]]},
+        {"cmd": "physics", "ids": ["glass", "other", "calm"], "set": {"density": 2.5, "breaks": 0.2}},
+        {"cmd": "physics", "ids": ["ball"], "set": {"body": "solid", "density": 7.8, "velocity": [0, 8, 0]}},
+        {"cmd": "set_timeline", "duration": 2},
+    ]));
+    assert!(shards(&s, "glass", 1.0) > 9 && shards(&s, "other", 1.0) > 9);
+    assert_eq!((shards(&s, "other", 0.5), shards(&s, "calm", 2.0)), (0, 0));
+    assert!(bounds(&s, "ball", 1.0).0.y > 1.0, "it flies on: {}", bounds(&s, "ball", 1.0).0.y);
+    assert_eq!(bounds(&s, "calm", 2.0).0.z, 0.5);
+    apply(&mut s, json!([{"cmd": "physics", "ids": ["glass"], "set": {"body": "fixed"}}]));
+    assert!(s.doc().objects["glass"].physics.as_ref().is_none_or(|p| !p.acts()), "fixed ends it");
+}
+
+#[test]
+fn an_explosion_throws_and_breaks_things() {
+    let mut s = Session::default();
+    apply(&mut s, json!([
+        {"cmd": "add_object", "id": "bang", "kind": "effect", "effect": {"effect": "explosion", "size": [3, 3, 3], "start": 0.5}},
+        {"cmd": "add_object", "id": "near", "nodes": [{"op": "box", "size": [0.2, 0.2, 0.2]}], "position": [0.6, 0, 0.1]},
+        {"cmd": "add_object", "id": "far", "nodes": [{"op": "box", "size": [0.2, 0.2, 0.2]}], "position": [6, 0, 0.1]},
+        {"cmd": "add_object", "id": "pot", "nodes": [vase()], "position": [-0.6, 0, 0]},
+        {"cmd": "physics", "ids": ["near", "far", "pot"], "set": {"body": "solid"}},
+        {"cmd": "physics", "ids": ["pot"], "set": {"breaks": 0.3}},
+        {"cmd": "set_timeline", "duration": 2},
+    ]));
+    let x = |id: &str, t: f64| bounds(&s, id, t).0.x;
+    assert!((x("near", 0.4) - 0.5).abs() < 0.01 && x("near", 2.0) > 1.0, "{}", x("near", 2.0));
+    assert!((x("far", 2.0) - 5.9).abs() < 0.01);
+    assert_eq!(shards(&s, "pot", 0.4), 0);
+    assert!(shards(&s, "pot", 0.6) > 9);
+}
+
+#[test]
+fn a_tap_fills_a_tub() {
+    let mut s = Session::default();
+    apply(&mut s, json!([
+        {"cmd": "add_object", "id": "tub", "nodes": [{"id": "a", "op": "box", "size": [0.4, 0.4, 0.3]}, {"id": "b", "op": "box", "size": [0.36, 0.36, 0.3]},
+            {"op": "transform", "id": "c", "inputs": ["b"], "translate": [0, 0, 0.02]}, {"op": "boolean", "mode": "difference", "inputs": ["a", "c"]}], "position": [0, 0, 0.15]},
+        {"cmd": "add_object", "id": "tap", "nodes": [{"op": "cylinder", "radius": 0.02, "height": 0.02}], "position": [0, 0, 0.6]},
+        {"cmd": "physics", "ids": ["tap"], "set": {"body": "liquid", "pour": 2, "start": 0.5, "velocity": [0, 0, -1], "detail": 0.5}},
+        {"cmd": "set_timeline", "duration": 4},
+    ]));
+    let count = |t: f64| volume(&s, "tap", t);
+    assert_eq!(count(0.4), 0.0);
+    // Two seconds at a metre per second through 12.6 square centimetres: 2.5 litres.
+    let all = count(4.0);
+    assert!((1.7e-3..3.3e-3).contains(&all), "{all}");
+    assert!(count(1.5) > all * 0.3 && count(1.5) < all * 0.8);
+    let (lo, hi) = bounds(&s, "tap", 4.0);
+    assert!(lo.x > -0.19 && hi.x < 0.19 && lo.z > 0.0 && hi.z < 0.1, "all of it stays in the tub: {lo} {hi}");
+}
+
+#[test]
+fn a_sheet_holds_water_and_gets_wet() {
+    let mut s = Session::default();
+    let sheet = |id: &str, x: f64, stiff: f64| json!([
+        {"cmd": "add_object", "id": id, "nodes": [{"op": "plane", "size": [1, 1]}], "position": [x, 0, 1]},
+        {"cmd": "physics", "ids": [id], "set": {"body": "cloth", "pin": "corners", "stiffness": stiff}}]);
+    apply(&mut s, sheet("cotton", 0.0, 0.3));
+    apply(&mut s, sheet("leather", 3.0, 1.0));
+    apply(&mut s, sheet("dry", 6.0, 0.3));
+    for x in [0.0, 3.0] {
+        let id = format!("w{x}");
+        apply(&mut s, json!([
+            {"cmd": "add_object", "id": id, "nodes": [{"op": "cylinder", "radius": 0.12, "height": 0.15}], "position": [x, 0, 1.2]},
+            {"cmd": "physics", "ids": [id], "set": {"body": "liquid", "detail": 0.4}}, {"cmd": "set_timeline", "duration": 3}]));
+    }
+    // How much of the water is still above the ground, by where its surface is.
+    let above = |id: &str| {
+        let now = anim::at(s.doc(), s.evaluator(), 2.0).unwrap();
+        let pass = s.evaluator().pass(&now).unwrap();
+        let (m, mesh) = (pass.world(id).unwrap(), pass.object(id).unwrap().1);
+        mesh.pos.iter().filter(|p| m.transform_point3(**p).z > 0.4).count() as f64 / mesh.pos.len() as f64
+    };
+    assert!(above("w3") > 0.9, "leather holds it: {}", above("w3"));
+    assert!(above("w0") > 0.4 && above("w0") < 1.0, "through cotton some drips: {}", above("w0"));
+    let low = |id: &str| bounds(&s, id, 2.0).0.z;
+    assert!(low("cotton") < low("dry") - 0.02 && low("cotton") > 0.3, "it sags: {} {}", low("cotton"), low("dry"));
+    let damp = |id: &str| {
+        let now = anim::at(s.doc(), s.evaluator(), 2.0).unwrap();
+        now.moment.as_ref().unwrap().damp(id).is_some()
+    };
+    assert!(damp("cotton") && !damp("leather") && !damp("dry"));
+}
+
+#[test]
+fn water_falls_with_its_vase_and_spills_when_that_breaks() {
+    let mut s = Session::default();
+    apply(&mut s, json!([
+        {"cmd": "add_object", "id": "vase", "nodes": [vase()], "position": [0, 0, 1], "rotation": [25, 0, 0]},
+        {"cmd": "add_object", "id": "water", "nodes": [{"op": "cylinder", "radius": 0.043, "height": 0.1}], "position": [0, -0.026, 1.06], "rotation": [25, 0, 0]},
+        {"cmd": "physics", "ids": ["vase"], "set": {"body": "solid", "density": 2.4, "breaks": 0.3}},
+        {"cmd": "physics", "ids": ["water"], "set": {"body": "liquid", "detail": 0.5}},
+        {"cmd": "set_timeline", "duration": 1.2},
+    ]));
+    let (vase, water) = (bounds(&s, "vase", 0.4), bounds(&s, "water", 0.4));
+    assert!((0.979 - vase.0.z - 0.5 * 9.81 * 0.16).abs() < 0.02, "nothing holds it up: {}", vase.0.z);
+    assert!(water.0.z > vase.0.z && water.1.z < vase.1.z, "the water stays in it: {water:?} {vase:?}");
+    assert!(shards(&s, "vase", 0.6) > 9);
+    let (lo, hi) = bounds(&s, "water", 1.2);
+    assert!(hi.x - lo.x > 0.3 && lo.z > -0.01, "it runs out: {lo} {hi}");
 }

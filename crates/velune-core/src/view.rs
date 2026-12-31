@@ -20,11 +20,13 @@ pub struct Shape {
     pub skin: Option<Skin>,
     /// A liquid: round everywhere, and without lines, which nobody needs and which would double its size.
     pub wet: bool,
+    /// Cloth that liquids touched: `skin` is how wet it is.
+    pub damp: bool,
 }
 
 impl Shape {
     pub fn bytes(&self) -> Vec<u8> {
-        inspect::render_bytes(&self.mesh, self.skin.as_ref().map(|s| &s[..]), self.wet)
+        inspect::render_bytes(&self.mesh, self.skin.as_ref().map(|s| &s[..]), self.wet, self.damp)
     }
 }
 
@@ -39,7 +41,10 @@ fn shape(pass: &Pass, id: &str) -> Result<(String, Shape, bool)> {
     let (key, mesh) = pass.object(id)?;
     let open = !pass.closed(&(key, mesh.clone()));
     let (key, skin) = pass.skin(id, key, &mesh)?.map_or((key, None), |(k, s)| (k, Some(s)));
-    Ok((format!("{key:016x}"), Shape { mesh, skin, wet: pass.doc.moment.as_ref().is_some_and(|m| m.liquid(id)) }, open))
+    let moment = pass.doc.moment.as_ref();
+    let damp = moment.and_then(|m| m.damp(id)).transpose()?;
+    let (wet, damp, skin) = (moment.is_some_and(|m| m.liquid(id)), damp.is_some(), damp.or(skin));
+    Ok((format!("{key:016x}"), Shape { mesh, skin, wet, damp }, open))
 }
 
 fn look(o: &Object, s: &Shape) -> Vec<Option<String>> {
@@ -311,9 +316,12 @@ pub fn bake(ev: &Evaluator, doc: &Document) -> Result<(Vec<u8>, Shapes)> {
                     })
                 }).collect();
                 let shown: Vec<u8> = frames.iter().map(|f| f.parts[i].shown as u8).collect();
-                let bones: Vec<Value> = (0..part.bones.len()).map(|b| channel(&|f| f.parts[i].bones.get(b).copied().unwrap_or(part.bones[b]))).collect();
+                // Shards only show up once something breaks.
+                let mut rest = part.bones.clone();
+                rest.resize(frames.iter().map(|f| f.parts[i].bones.len()).max().unwrap_or(0).max(rest.len()), part.matrix);
+                let bones: Vec<Value> = (0..rest.len()).map(|b| channel(&|f| f.parts[i].bones.get(b).copied().unwrap_or(rest[b]))).collect();
                 let looks: Vec<&Value> = keys.iter().filter_map(|k| slots.get(&format!("{id} {k}"))).collect();
-                objects.push(json!({"id": id, "matrix": part.matrix, "bones": part.bones, "path": channel(&|f| f.parts[i].matrix), "bone_paths": bones,
+                objects.push(json!({"id": id, "matrix": part.matrix, "bones": rest, "path": channel(&|f| f.parts[i].matrix), "bone_paths": bones,
                                     "shown": series(shown), "visible": part.shown, "shapes": looks, "picks": series(picks)}));
             }
             Kind::Light(l) => {

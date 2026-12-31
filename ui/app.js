@@ -236,6 +236,10 @@ function actions() {
     await apply([{ cmd: "physics", ids: bodies, set: { body } }], t`Physics: ${t(name).toLowerCase()}`);
     if (["solid", "cloth", "liquid"].includes(body)) { time.rewind(); await time.play(); }
   });
+  if (bodies.length) put("Physics: breaks when it falls", "Into shards, on the ground or when something hits it", async () => {
+    await apply([{ cmd: "physics", ids: bodies, set: { body: "solid", breaks: 0.4 } }], "Physics: breaks when it falls");
+    time.rewind(); await time.play();
+  });
   put("Sun", "Add a sun that replaces the built-in one", add("light", { name: t("Sun"), position: [3, -3, 5], look_at: [0, 0, 0] }));
   put("Point light", "Add a lamp", add("light", { name: t("Lamp"), position: [1, -1, 2], light: { light: "point", intensity: 20 } }));
   put("Spot light", "Add a spot", add("light", { name: t("Spot"), position: [2, -2, 3], look_at: [0, 0, 0], light: { light: "spot", intensity: 60 } }));

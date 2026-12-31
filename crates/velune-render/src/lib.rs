@@ -45,6 +45,7 @@ const HOVER: Color = Color([0xff, 0xb0, 0x70]);
 const MIRRORED: u32 = 1;
 const NO_BACK_TINT: u32 = 2;
 const WIRE: u32 = 4;
+const DAMP: u32 = 8;
 
 /// What a quality level costs.
 struct Level {
@@ -414,8 +415,15 @@ impl Renderer {
         } else {
             (bytemuck::cast_slice(&data.indices), wgpu::IndexFormat::Uint32)
         };
+        // For a ball this is its diameter, for a stream about its width, however long it is.
+        let thick = data.faces.is_empty().then(|| {
+            let corner = |i: u32| Vec3::from(data.vertices[i as usize].pos);
+            let (volume, area) = data.indices.as_chunks::<3>().0.iter().map(|t| t.map(corner)).fold((0.0, 1e-9), |(v, s), [a, b, c]| (v + a.dot(b.cross(c)) / 6.0, s + (b - a).cross(c - a).length() / 2.0));
+            6.0 * volume.abs() / area
+        });
         let mesh = Mesh {
             bounds,
+            thick,
             vertex_buf: buffer(&self.device, bytemuck::cast_slice(&data.vertices), wgpu::BufferUsages::VERTEX),
             index_buf: buffer(&self.device, indices, wgpu::BufferUsages::INDEX),
             index_format,
@@ -674,9 +682,11 @@ impl Renderer {
                 tex: [-1.0, 0.0, 0.0, 0.0],
                 scale: [scale[0], scale[1], scale[2], 0.0],
             };
-            let skin = mesh.skin_buf.as_ref().filter(|_| pick::bends(o, mesh)).map(|weights| {
+            let skin = mesh.skin_buf.as_ref().filter(|_| mesh.data.damp || pick::bends(o, mesh)).map(|weights| {
                 let at = bones.len();
-                for m in o.bones.iter().take(MAX_BONES) {
+                // Wet cloth has no bones, but weights that need two.
+                let own = if mesh.data.damp { &[o.matrix; 2][..] } else { &o.bones };
+                for m in own.iter().take(MAX_BONES) {
                     let m = Mat4::from_cols_array(m);
                     bones.extend_from_slice(bytemuck::bytes_of(&[0, 1, 2].map(|i| m.row(i).to_array())));
                 }
@@ -703,7 +713,7 @@ impl Renderer {
                     .unwrap_or(&default);
                 let [r, g, b] = material.color.linear();
                 let [er, eg, eb] = material.emissive.linear().map(|c| c * material.emissive_strength);
-                let mut flags = if det < 0.0 { MIRRORED } else { 0 };
+                let mut flags = if det < 0.0 { MIRRORED } else { 0 } | if mesh.data.damp { DAMP } else { 0 };
                 let mut color = [r, g, b, material.opacity.clamp(0.0, 1.0)];
                 if o.ghost {
                     let [r, g, b] = ACCENT.linear();
@@ -725,7 +735,7 @@ impl Renderer {
                     color,
                     color2: [r2, g2, b2, material.clearcoat.clamp(0.0, 1.0)],
                     // About how far light can travel inside, for absorption.
-                    emissive: [er, eg, eb, (bounds.1 - bounds.0).element_sum() / 3.0],
+                    emissive: [er, eg, eb, mesh.thick.map_or((bounds.1 - bounds.0).element_sum() / 3.0, |t| t * det.abs().cbrt())],
                     params: [material.metallic, material.roughness, flags as f32, 0.0],
                     tex,
                     scale: [scale[0], scale[1], scale[2], transmission],

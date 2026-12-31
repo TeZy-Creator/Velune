@@ -12,6 +12,8 @@ use std::borrow::Cow;
 pub struct Mesh {
     pub(crate) data: MeshData,
     pub(crate) bounds: Option<Bounds>,
+    /// Liquids: how far light travels inside, about.
+    pub(crate) thick: Option<f32>,
     pub(crate) vertex_buf: wgpu::Buffer,
     pub(crate) index_buf: wgpu::Buffer,
     pub(crate) index_format: wgpu::IndexFormat,
